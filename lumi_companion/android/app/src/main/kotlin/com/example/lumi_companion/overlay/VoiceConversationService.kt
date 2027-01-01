@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.ActivityNotFoundException
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -15,6 +16,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.provider.AlarmClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -35,6 +37,9 @@ import io.flutter.embedding.engine.dart.DartExecutor
 import io.flutter.plugin.common.MethodChannel
 import java.util.Locale
 import java.util.UUID
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.format.DateTimeParseException
 
 class VoiceConversationService : Service() {
     companion object {
@@ -343,6 +348,7 @@ class VoiceConversationService : Service() {
                         startSpeaking(text, result)
                     }
                 }
+                "openAlarm" -> openAlarm(call.arguments, result)
                 "warning" -> {
                     Toast.makeText(this, call.arguments as? String ?: "Không thể lưu hội thoại.", Toast.LENGTH_LONG).show()
                     result.success(null)
@@ -362,6 +368,70 @@ class VoiceConversationService : Service() {
             DartExecutor.DartEntrypoint(loader.findAppBundlePath(), "overlayVoiceMain"),
         )
         handler.postDelayed(startupTimeout, 20000)
+    }
+
+    private fun openAlarm(arguments: Any?, result: MethodChannel.Result) {
+        val args = arguments as? Map<*, *>
+        val hour = args?.get("hour") as? Int
+        val minute = args?.get("minute") as? Int
+        val rawDays = args?.get("days") as? List<*>
+        val rawDate = args?.get("date")
+        if (hour == null || hour !in 0..23 || minute == null || minute !in 0..59 ||
+            rawDays == null || rawDays.any { it !is Int || it !in 1..7 }
+        ) {
+            result.error("ALARM_INVALID", "Giờ hoặc lịch lặp báo thức không hợp lệ.", null)
+            return
+        }
+        val days = rawDays.filterIsInstance<Int>()
+        if (days.size != days.toSet().size ||
+            (days.isEmpty() && rawDate !is String) ||
+            (days.isNotEmpty() && rawDate != null)
+        ) {
+            result.error("ALARM_INVALID", "Ngày báo thức không hợp lệ.", null)
+            return
+        }
+        if (days.isEmpty()) {
+            val date = try {
+                LocalDate.parse(rawDate as String)
+            } catch (error: DateTimeParseException) {
+                result.error("ALARM_INVALID", "Ngày báo thức không hợp lệ.", null)
+                return
+            }
+            val now = LocalDateTime.now()
+            val target = date.atTime(hour, minute)
+            var next = now.toLocalDate().atTime(hour, minute)
+            if (!next.isAfter(now)) next = next.plusDays(1)
+            if (!target.isAfter(now.plusMinutes(1)) || target.toLocalDate() != next.toLocalDate()) {
+                result.error("ALARM_DATE", "Giờ báo thức đã quá gần hoặc không thể đặt đúng ngày.", null)
+                return
+            }
+        }
+
+        val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+            putExtra(AlarmClock.EXTRA_HOUR, hour)
+            putExtra(AlarmClock.EXTRA_MINUTES, minute)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            if (days.isNotEmpty()) {
+                putIntegerArrayListExtra(
+                    AlarmClock.EXTRA_DAYS,
+                    ArrayList(days.map { it % 7 + 1 }),
+                )
+            }
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            if (intent.resolveActivity(packageManager) == null) {
+                result.error("ALARM_UNAVAILABLE", "Không tìm thấy ứng dụng Đồng hồ hỗ trợ báo thức.", null)
+                return
+            }
+            startActivity(intent)
+            result.success(null)
+            handler.post { finishConversation() }
+        } catch (error: ActivityNotFoundException) {
+            result.error("ALARM_UNAVAILABLE", "Không tìm thấy ứng dụng Đồng hồ hỗ trợ báo thức.", null)
+        } catch (error: SecurityException) {
+            result.error("ALARM_DENIED", "Android không cho phép mở ứng dụng Đồng hồ.", null)
+        }
     }
 
     private fun startListening(result: MethodChannel.Result) {
@@ -513,6 +583,11 @@ class VoiceConversationService : Service() {
         if (stopped) return
         if (onStartResult != null) completeStart(message)
         else Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        finishConversation()
+    }
+
+    private fun finishConversation() {
+        if (stopped) return
         if (wakeMode) {
             waitingForVoicePreparation = false
             waitingForDetectorRelease = false

@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:lumi_companion/models/lumi_emotion.dart';
+import 'package:lumi_companion/services/alarm_service.dart';
 import 'package:lumi_companion/services/gemini_service.dart';
 import 'package:lumi_companion/services/memory_service.dart';
 import 'package:lumi_companion/services/preferences_service.dart';
@@ -11,18 +12,26 @@ class VoiceConversation {
     required this.reply,
     required this.save,
     required this.channel,
-  });
+    this.interpretAlarm,
+    DateTime Function()? now,
+  }) : now = now ?? DateTime.now;
 
   final Future<void> Function() initialize;
   final Future<String> Function(String) reply;
   final Future<void> Function(String, String) save;
   final MethodChannel channel;
+  final Future<AlarmIntent> Function(String, DateTime)? interpretAlarm;
+  final DateTime Function() now;
   bool _active = false;
   bool _processing = false;
+  AlarmDraft? _pendingAlarm;
+  String? _alarmClarification;
 
   Future<void> handleCall(MethodCall call) async {
     if (call.method == 'stopped') {
       _active = false;
+      _pendingAlarm = null;
+      _alarmClarification = null;
       return;
     }
     if (call.method == 'start') {
@@ -43,7 +52,20 @@ class VoiceConversation {
       }
       _processing = true;
       try {
-        final response = await reply(text).timeout(const Duration(seconds: 45));
+        ({String response, AlarmDraft? alarm})? alarmTurn;
+        try {
+          alarmTurn = await _handleAlarm(text)
+              .timeout(const Duration(seconds: 45));
+        } on FormatException {
+          alarmTurn = (
+            response: 'Mình chưa hiểu chính xác báo thức. Cậu nói lại giờ và ngày nhé.',
+            alarm: null,
+          );
+        }
+        if (!_active) return;
+        final response =
+            alarmTurn?.response ??
+            await reply(text).timeout(const Duration(seconds: 45));
         if (!_active) return;
         try {
           await save(text, response);
@@ -57,6 +79,30 @@ class VoiceConversation {
         }
         if (!_active) return;
         await channel.invokeMethod<void>('speak', response);
+        final alarm = alarmTurn?.alarm;
+        if (_active && alarm != null) {
+          if (!alarm.canSetAt(now())) {
+            await channel.invokeMethod<void>(
+              'speak',
+              'Giờ báo thức đã quá gần hoặc không còn phù hợp. Cậu hãy yêu cầu lại nhé.',
+            );
+          } else {
+            try {
+              await channel.invokeMethod<void>(
+                'openAlarm',
+                alarm.toPlatformArguments(),
+              );
+              return;
+            } on PlatformException catch (error) {
+              if (_active) {
+                await channel.invokeMethod<void>(
+                  'speak',
+                  error.message ?? 'Mình không thể mở ứng dụng Đồng hồ.',
+                );
+              }
+            }
+          }
+        }
         if (_active) await channel.invokeMethod<void>('listen');
       } catch (error) {
         await _fail(error);
@@ -66,9 +112,121 @@ class VoiceConversation {
     }
   }
 
+  Future<({String response, AlarmDraft? alarm})?> _handleAlarm(
+    String text,
+  ) async {
+    final answer = text.trim().toLowerCase().replaceAll(
+      RegExp(r'[.,!?;:]+$'),
+      '',
+    );
+    const cancellations = {
+      'hủy',
+      'không',
+      'không đồng ý',
+      'không cần',
+      'thôi',
+      'hủy đi',
+    };
+    final pending = _pendingAlarm;
+    if (pending != null) {
+      if (cancellations.contains(answer)) {
+        _pendingAlarm = null;
+        return (response: 'Mình đã hủy yêu cầu báo thức.', alarm: null);
+      }
+      if (!const {
+        'đồng ý',
+        'xác nhận',
+        'đúng',
+        'đúng rồi',
+        'được',
+        'được rồi',
+        'ừ',
+        'vâng',
+        'có',
+        'ok',
+        'ô kê',
+      }.contains(answer)) {
+        return (
+          response: 'Cậu nói “đồng ý” để tiếp tục hoặc “hủy” nhé.',
+          alarm: null,
+        );
+      }
+      _pendingAlarm = null;
+      if (!pending.canSetAt(now())) {
+        return (
+          response: 'Giờ này đã quá gần hoặc không thể đặt đúng ngày bằng Đồng hồ. Cậu hãy yêu cầu lại nhé.',
+          alarm: null,
+        );
+      }
+      return (
+        response: 'Mình sẽ gửi yêu cầu đặt báo thức. Sau đó cậu hãy mở Đồng hồ kiểm tra lại nhé.',
+        alarm: pending,
+      );
+    }
+
+    final interpreter = interpretAlarm;
+    final clarification = _alarmClarification;
+    if (clarification != null && cancellations.contains(answer)) {
+      _alarmClarification = null;
+      return (response: 'Mình đã hủy yêu cầu báo thức.', alarm: null);
+    }
+    if (interpreter == null ||
+        (clarification == null && !AlarmInterpreter.mentionsAlarm(text))) {
+      return null;
+    }
+    final request = clarification == null
+        ? text
+        : '$clarification\nThông tin bổ sung: $text';
+    if (request.length > 1000) {
+      _alarmClarification = null;
+      return (
+        response: 'Cậu hãy nói lại yêu cầu đặt báo thức từ đầu nhé.',
+        alarm: null,
+      );
+    }
+    final intent = await interpreter(request, now());
+    if (!_active) return null;
+    switch (intent.kind) {
+      case AlarmIntentKind.other:
+        _alarmClarification = null;
+        return null;
+      case AlarmIntentKind.clarify:
+        _alarmClarification = request;
+        return (
+          response:
+              'Cậu nói rõ giờ, buổi sáng hay chiều, và ngày hoặc lịch lặp nhé.',
+          alarm: null,
+        );
+      case AlarmIntentKind.unsupported:
+        _alarmClarification = null;
+        return (
+          response: 'Mình chưa hỗ trợ thao tác hoặc lịch báo thức đó. Cậu hãy mở Đồng hồ để thực hiện nhé.',
+          alarm: null,
+        );
+      case AlarmIntentKind.set:
+        _alarmClarification = null;
+        final alarm = intent.alarm;
+        if (alarm == null) throw const FormatException('Thiếu báo thức.');
+        if (!alarm.canSetAt(now())) {
+          return (
+            response: 'Đồng hồ chỉ nhận lần báo thức tiếp theo hoặc lịch lặp; mình chưa thể đặt đúng ngày này. Cậu hãy chọn giờ khác hoặc đặt trực tiếp trong Đồng hồ nhé.',
+            alarm: null,
+          );
+        }
+        _pendingAlarm = alarm;
+        return (
+          response:
+              'Mình sẽ chuyển báo thức ${alarm.description} sang Đồng hồ. Cậu nói “đồng ý” hoặc “hủy” nhé.',
+          alarm: null,
+        );
+    }
+  }
+
   Future<void> _fail(Object error) async {
     if (!_active) return;
     _active = false;
+    _pendingAlarm = null;
+    _alarmClarification = null;
     final message = error is PlatformException
         ? error.message ?? 'Không thể tiếp tục đối thoại.'
         : 'Không thể tiếp tục đối thoại. Kiểm tra API key, mạng và hạn mức Gemini.';
@@ -87,6 +245,7 @@ void startVoiceConversation() {
     'com.example.lumi_companion/voice_conversation',
   );
   GeminiService? gemini;
+  AlarmInterpreter? alarmInterpreter;
   final conversation = VoiceConversation(
     channel: channel,
     initialize: () async {
@@ -104,8 +263,10 @@ void startVoiceConversation() {
         recentHistory: history,
       );
       gemini = service;
+      alarmInterpreter = AlarmInterpreter(key);
     },
     reply: (text) => gemini!.sendMessage(text),
+    interpretAlarm: (text, now) => alarmInterpreter!.interpret(text, now),
     save: (text, response) => PreferencesService.saveChatMessage(
       userMessage: text,
       aiResponse: response,
