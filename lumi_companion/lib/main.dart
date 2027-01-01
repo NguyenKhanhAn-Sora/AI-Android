@@ -12,6 +12,7 @@ import 'package:lumi_companion/screens/overlay_chat_screen.dart';
 import 'package:lumi_companion/services/lumi_state_manager.dart';
 import 'package:lumi_companion/services/preferences_service.dart';
 import 'package:lumi_companion/services/voice_conversation.dart';
+import 'package:lumi_companion/widgets/reminder_settings.dart';
 
 void main() {
   runApp(const MyApp());
@@ -468,6 +469,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           ? null
                           : _setWakeActive,
                     ),
+                  if (_isAndroid) const ReminderSettings(),
                   const SizedBox(width: 15),
                   ElevatedButton.icon(
                     onPressed: () => Navigator.push(

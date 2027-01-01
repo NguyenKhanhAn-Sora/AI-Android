@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Intent
 import android.content.ActivityNotFoundException
 import android.content.pm.ServiceInfo
+import android.database.sqlite.SQLiteException
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
@@ -31,6 +32,8 @@ import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.example.lumi_companion.MainActivity
 import com.example.lumi_companion.R
+import com.example.lumi_companion.reminder.ReminderPermissionException
+import com.example.lumi_companion.reminder.ReminderScheduler
 import io.flutter.FlutterInjector
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.dart.DartExecutor
@@ -274,7 +277,7 @@ class VoiceConversationService : Service() {
             .setContentText(status)
             .setContentIntent(open)
             .setOngoing(true)
-            .addAction(0, "Dừng", stop)
+            .addAction(0, if (wakeMode) "Tắt nghe câu gọi" else "Dừng", stop)
             .build()
     }
 
@@ -301,7 +304,7 @@ class VoiceConversationService : Service() {
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
             contentDescription = "Dừng đối thoại"
-            setOnClickListener { stopSelf() }
+            setOnClickListener { finishConversation() }
         }
         root.addView(label, LinearLayout.LayoutParams(0, dp(40), 1f))
         root.addView(stop, LinearLayout.LayoutParams(dp(60), dp(40)))
@@ -349,6 +352,7 @@ class VoiceConversationService : Service() {
                     }
                 }
                 "openAlarm" -> openAlarm(call.arguments, result)
+                "scheduleReminder" -> scheduleReminder(call.arguments, result)
                 "warning" -> {
                     Toast.makeText(this, call.arguments as? String ?: "Không thể lưu hội thoại.", Toast.LENGTH_LONG).show()
                     result.success(null)
@@ -368,6 +372,33 @@ class VoiceConversationService : Service() {
             DartExecutor.DartEntrypoint(loader.findAppBundlePath(), "overlayVoiceMain"),
         )
         handler.postDelayed(startupTimeout, 20000)
+    }
+
+    private fun scheduleReminder(arguments: Any?, result: MethodChannel.Result) {
+        val args = arguments as? Map<*, *>
+        val content = args?.get("content") as? String
+        val triggerAt = (args?.get("triggerAt") as? Number)?.toLong()
+        if (content == null || triggerAt == null) {
+            result.error("REMINDER_INVALID", "Nội dung hoặc thời gian lời nhắc không hợp lệ.", null)
+            return
+        }
+        try {
+            ReminderScheduler.create(this, content, triggerAt)
+            result.success(null)
+        } catch (error: ReminderPermissionException) {
+            result.error("REMINDER_PERMISSION", error.message, null)
+        } catch (error: IllegalArgumentException) {
+            result.error("REMINDER_INVALID", error.message, null)
+        } catch (error: SecurityException) {
+            Log.e(TAG, "Không thể lên lịch lời nhắc.", error)
+            result.error("REMINDER_PERMISSION", "Không thể lên lịch. Kiểm tra quyền nhắc đúng giờ trong Lumi.", null)
+        } catch (error: SQLiteException) {
+            Log.e(TAG, "Không thể lưu lời nhắc.", error)
+            result.error("REMINDER_STORAGE", "Không thể lưu lời nhắc trên điện thoại.", null)
+        } catch (error: IllegalStateException) {
+            Log.e(TAG, "Không thể lên lịch lời nhắc.", error)
+            result.error("REMINDER_FAILED", "Không thể lên lịch lời nhắc. Vui lòng thử lại.", null)
+        }
     }
 
     private fun openAlarm(arguments: Any?, result: MethodChannel.Result) {

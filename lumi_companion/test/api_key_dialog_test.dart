@@ -277,7 +277,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('lỗi mở micro'), findsOneWidget);
       expect(
-        tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+        tester
+            .widget<SwitchListTile>(
+              find.widgetWithText(SwitchListTile, 'Gọi “Lumi ơi”'),
+            )
+            .value,
         isFalse,
       );
 
@@ -288,7 +292,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(wakeActive, isTrue);
       expect(
-        tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+        tester
+            .widget<SwitchListTile>(
+              find.widgetWithText(SwitchListTile, 'Gọi “Lumi ơi”'),
+            )
+            .value,
         isTrue,
       );
 
@@ -296,7 +304,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(wakeActive, isFalse);
       expect(
-        tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+        tester
+            .widget<SwitchListTile>(
+              find.widgetWithText(SwitchListTile, 'Gọi “Lumi ơi”'),
+            )
+            .value,
         isFalse,
       );
       await tester.pumpWidget(const SizedBox.shrink());

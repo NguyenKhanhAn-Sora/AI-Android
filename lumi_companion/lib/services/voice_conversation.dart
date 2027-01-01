@@ -5,6 +5,7 @@ import 'package:lumi_companion/services/alarm_service.dart';
 import 'package:lumi_companion/services/gemini_service.dart';
 import 'package:lumi_companion/services/memory_service.dart';
 import 'package:lumi_companion/services/preferences_service.dart';
+import 'package:lumi_companion/services/reminder_service.dart';
 
 class VoiceConversation {
   VoiceConversation({
@@ -13,6 +14,7 @@ class VoiceConversation {
     required this.save,
     required this.channel,
     this.interpretAlarm,
+    this.interpretReminder,
     DateTime Function()? now,
   }) : now = now ?? DateTime.now;
 
@@ -21,17 +23,44 @@ class VoiceConversation {
   final Future<void> Function(String, String) save;
   final MethodChannel channel;
   final Future<AlarmIntent> Function(String, DateTime)? interpretAlarm;
+  final Future<ReminderIntent> Function(String, DateTime)? interpretReminder;
   final DateTime Function() now;
   bool _active = false;
   bool _processing = false;
   AlarmDraft? _pendingAlarm;
   String? _alarmClarification;
+  ReminderDraft? _pendingReminder;
+  String? _reminderClarification;
+
+  static const _cancellations = {
+    'hủy',
+    'không',
+    'không đồng ý',
+    'không cần',
+    'thôi',
+    'hủy đi',
+  };
+  static const _confirmations = {
+    'đồng ý',
+    'xác nhận',
+    'đúng',
+    'đúng rồi',
+    'được',
+    'được rồi',
+    'ừ',
+    'vâng',
+    'có',
+    'ok',
+    'ô kê',
+  };
 
   Future<void> handleCall(MethodCall call) async {
     if (call.method == 'stopped') {
       _active = false;
       _pendingAlarm = null;
       _alarmClarification = null;
+      _pendingReminder = null;
+      _reminderClarification = null;
       return;
     }
     if (call.method == 'start') {
@@ -53,19 +82,60 @@ class VoiceConversation {
       _processing = true;
       try {
         ({String response, AlarmDraft? alarm})? alarmTurn;
+        ({String response, ReminderDraft? reminder})? reminderTurn;
         try {
-          alarmTurn = await _handleAlarm(text)
-              .timeout(const Duration(seconds: 45));
+          if (_pendingReminder != null || _reminderClarification != null) {
+            reminderTurn = await _handleReminder(text)
+                .timeout(const Duration(seconds: 45));
+          } else {
+            alarmTurn = await _handleAlarm(text)
+                .timeout(const Duration(seconds: 45));
+            if (_active && alarmTurn == null) {
+              reminderTurn = await _handleReminder(text)
+                  .timeout(const Duration(seconds: 45));
+            }
+          }
         } on FormatException {
-          alarmTurn = (
-            response: 'Mình chưa hiểu chính xác báo thức. Cậu nói lại giờ và ngày nhé.',
-            alarm: null,
-          );
+          if (_pendingReminder != null ||
+              _reminderClarification != null ||
+              ReminderInterpreter.mentionsReminder(text)) {
+            reminderTurn = (
+              response: 'Mình chưa hiểu chính xác lời nhắc. Cậu nói lại nội dung và thời gian nhé.',
+              reminder: null,
+            );
+          } else {
+            alarmTurn = (
+              response: 'Mình chưa hiểu chính xác báo thức. Cậu nói lại giờ và ngày nhé.',
+              alarm: null,
+            );
+          }
         }
         if (!_active) return;
-        final response =
+        var response =
             alarmTurn?.response ??
+            reminderTurn?.response ??
             await reply(text).timeout(const Duration(seconds: 45));
+        if (!_active) return;
+        final reminder = reminderTurn?.reminder;
+        if (reminder != null) {
+          if (!reminder.canScheduleAt(now())) {
+            response =
+                'Giờ nhắc đã quá gần hoặc đã qua. Cậu hãy yêu cầu lại nhé.';
+          } else {
+            try {
+              await channel.invokeMethod<void>(
+                'scheduleReminder',
+                reminder.toPlatformArguments(),
+              );
+              response = 'Mình đã lên lịch nhắc ${reminder.description}.';
+            } on PlatformException catch (error) {
+              response = error.message ?? 'Mình không thể lên lịch lời nhắc.';
+            } on MissingPluginException {
+              response =
+                  'Mình không tìm thấy chức năng nhắc việc trên Android.';
+            }
+          }
+        }
         if (!_active) return;
         try {
           await save(text, response);
@@ -119,33 +189,13 @@ class VoiceConversation {
       RegExp(r'[.,!?;:]+$'),
       '',
     );
-    const cancellations = {
-      'hủy',
-      'không',
-      'không đồng ý',
-      'không cần',
-      'thôi',
-      'hủy đi',
-    };
     final pending = _pendingAlarm;
     if (pending != null) {
-      if (cancellations.contains(answer)) {
+      if (_cancellations.contains(answer)) {
         _pendingAlarm = null;
         return (response: 'Mình đã hủy yêu cầu báo thức.', alarm: null);
       }
-      if (!const {
-        'đồng ý',
-        'xác nhận',
-        'đúng',
-        'đúng rồi',
-        'được',
-        'được rồi',
-        'ừ',
-        'vâng',
-        'có',
-        'ok',
-        'ô kê',
-      }.contains(answer)) {
+      if (!_confirmations.contains(answer)) {
         return (
           response: 'Cậu nói “đồng ý” để tiếp tục hoặc “hủy” nhé.',
           alarm: null,
@@ -166,7 +216,7 @@ class VoiceConversation {
 
     final interpreter = interpretAlarm;
     final clarification = _alarmClarification;
-    if (clarification != null && cancellations.contains(answer)) {
+    if (clarification != null && _cancellations.contains(answer)) {
       _alarmClarification = null;
       return (response: 'Mình đã hủy yêu cầu báo thức.', alarm: null);
     }
@@ -222,11 +272,100 @@ class VoiceConversation {
     }
   }
 
+  Future<({String response, ReminderDraft? reminder})?> _handleReminder(
+    String text,
+  ) async {
+    final answer = text.trim().toLowerCase().replaceAll(
+      RegExp(r'[.,!?;:]+$'),
+      '',
+    );
+    final pending = _pendingReminder;
+    if (pending != null) {
+      if (_cancellations.contains(answer)) {
+        _pendingReminder = null;
+        return (response: 'Mình đã hủy yêu cầu nhắc việc.', reminder: null);
+      }
+      if (!_confirmations.contains(answer)) {
+        return (
+          response: 'Cậu nói “đồng ý” để lưu lời nhắc hoặc “hủy” nhé.',
+          reminder: null,
+        );
+      }
+      _pendingReminder = null;
+      if (!pending.canScheduleAt(now())) {
+        return (
+          response: 'Giờ nhắc đã quá gần hoặc đã qua. Cậu hãy yêu cầu lại nhé.',
+          reminder: null,
+        );
+      }
+      return (response: '', reminder: pending);
+    }
+
+    final clarification = _reminderClarification;
+    if (clarification != null && _cancellations.contains(answer)) {
+      _reminderClarification = null;
+      return (response: 'Mình đã hủy yêu cầu nhắc việc.', reminder: null);
+    }
+    final interpreter = interpretReminder;
+    if (interpreter == null ||
+        (clarification == null &&
+            !ReminderInterpreter.mentionsReminder(text))) {
+      return null;
+    }
+    final request = clarification == null
+        ? text
+        : '$clarification\nThông tin bổ sung: $text';
+    if (request.length > 1000) {
+      _reminderClarification = null;
+      return (
+        response: 'Cậu hãy nói lại yêu cầu nhắc việc từ đầu nhé.',
+        reminder: null,
+      );
+    }
+    final intent = await interpreter(request, now());
+    if (!_active) return null;
+    switch (intent.kind) {
+      case ReminderIntentKind.other:
+        _reminderClarification = null;
+        return null;
+      case ReminderIntentKind.clarify:
+        _reminderClarification = request;
+        return (
+          response: 'Cậu nói rõ việc cần nhắc, ngày và giờ nhé.',
+          reminder: null,
+        );
+      case ReminderIntentKind.unsupported:
+        _reminderClarification = null;
+        return (
+          response: 'Mình hiện chỉ hỗ trợ tạo lời nhắc một lần.',
+          reminder: null,
+        );
+      case ReminderIntentKind.set:
+        _reminderClarification = null;
+        final reminder = intent.reminder;
+        if (reminder == null) throw const FormatException('Thiếu lời nhắc.');
+        if (!reminder.canScheduleAt(now())) {
+          return (
+            response: 'Giờ nhắc đã quá gần hoặc đã qua. Cậu chọn giờ khác nhé.',
+            reminder: null,
+          );
+        }
+        _pendingReminder = reminder;
+        return (
+          response:
+              'Mình sẽ nhắc ${reminder.description}. Cậu nói “đồng ý” hoặc “hủy” nhé.',
+          reminder: null,
+        );
+    }
+  }
+
   Future<void> _fail(Object error) async {
     if (!_active) return;
     _active = false;
     _pendingAlarm = null;
     _alarmClarification = null;
+    _pendingReminder = null;
+    _reminderClarification = null;
     final message = error is PlatformException
         ? error.message ?? 'Không thể tiếp tục đối thoại.'
         : 'Không thể tiếp tục đối thoại. Kiểm tra API key, mạng và hạn mức Gemini.';
@@ -246,6 +385,7 @@ void startVoiceConversation() {
   );
   GeminiService? gemini;
   AlarmInterpreter? alarmInterpreter;
+  ReminderInterpreter? reminderInterpreter;
   final conversation = VoiceConversation(
     channel: channel,
     initialize: () async {
@@ -264,9 +404,11 @@ void startVoiceConversation() {
       );
       gemini = service;
       alarmInterpreter = AlarmInterpreter(key);
+      reminderInterpreter = ReminderInterpreter(key);
     },
     reply: (text) => gemini!.sendMessage(text),
     interpretAlarm: (text, now) => alarmInterpreter!.interpret(text, now),
+    interpretReminder: (text, now) => reminderInterpreter!.interpret(text, now),
     save: (text, response) => PreferencesService.saveChatMessage(
       userMessage: text,
       aiResponse: response,

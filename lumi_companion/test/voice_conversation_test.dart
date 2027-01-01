@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lumi_companion/services/alarm_service.dart';
+import 'package:lumi_companion/services/reminder_service.dart';
 import 'package:lumi_companion/services/voice_conversation.dart';
 
 void main() {
@@ -12,6 +13,143 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+  group('nhắc việc', () {
+    final now = DateTime(2027, 1, 3, 14);
+    final draft = ReminderDraft(
+      content: 'uống nước',
+      time: DateTime(2027, 1, 3, 15),
+    );
+
+    test('hỏi rõ và chỉ lên lịch sau khi xác nhận', () async {
+      final calls = <MethodCall>[];
+      final requests = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return null;
+      });
+      final voice = VoiceConversation(
+        initialize: () async {},
+        reply: (_) async => fail('Không được trả lời như chat thường'),
+        save: (_, _) async {},
+        channel: channel,
+        now: () => now,
+        interpretReminder: (text, _) async {
+          requests.add(text);
+          return requests.length == 1
+              ? const ReminderIntent(ReminderIntentKind.clarify)
+              : ReminderIntent(ReminderIntentKind.set, reminder: draft);
+        },
+      );
+      await voice.handleCall(const MethodCall('start'));
+      await voice.handleCall(const MethodCall('recognized', 'nhắc uống nước'));
+      await voice.handleCall(const MethodCall('recognized', '3 giờ chiều'));
+      await voice.handleCall(const MethodCall('recognized', 'chưa chắc'));
+      expect(calls.where((call) => call.method == 'scheduleReminder'), isEmpty);
+      expect(requests.last, contains('nhắc uống nước'));
+      expect(requests.last, contains('3 giờ chiều'));
+      await voice.handleCall(const MethodCall('recognized', 'đồng ý'));
+      expect(
+        calls
+            .singleWhere((call) => call.method == 'scheduleReminder')
+            .arguments,
+        draft.toPlatformArguments(),
+      );
+      expect(
+        calls.where((call) => call.method == 'speak').last.arguments,
+        contains('đã lên lịch'),
+      );
+    });
+
+    test('hủy và từ chối quyền không báo đã đặt', () async {
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        if (call.method == 'scheduleReminder') {
+          throw PlatformException(
+            code: 'PERMISSION',
+            message: 'Cần bật thông báo.',
+          );
+        }
+        return null;
+      });
+      final voice = VoiceConversation(
+        initialize: () async {},
+        reply: (_) async => 'Chào cậu',
+        save: (_, _) async {},
+        channel: channel,
+        now: () => now,
+        interpretReminder: (_, _) async =>
+            ReminderIntent(ReminderIntentKind.set, reminder: draft),
+      );
+      await voice.handleCall(const MethodCall('start'));
+      await voice.handleCall(const MethodCall('recognized', 'nhắc uống nước'));
+      await voice.handleCall(const MethodCall('recognized', 'hủy'));
+      expect(calls.where((call) => call.method == 'scheduleReminder'), isEmpty);
+      await voice.handleCall(const MethodCall('recognized', 'nhắc uống nước'));
+      await voice.handleCall(const MethodCall('recognized', 'đồng ý'));
+      expect(
+        calls.where((call) => call.method == 'scheduleReminder'),
+        hasLength(1),
+      );
+      expect(
+        calls.where((call) => call.method == 'speak').last.arguments,
+        'Cần bật thông báo.',
+      );
+    });
+
+    test('dừng khi đang phân tích không lưu hoặc lên lịch', () async {
+      final pending = Completer<ReminderIntent>();
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return null;
+      });
+      final voice = VoiceConversation(
+        initialize: () async {},
+        reply: (_) async => fail('Không trả lời sau khi dừng'),
+        save: (_, _) async => fail('Không lưu sau khi dừng'),
+        channel: channel,
+        now: () => now,
+        interpretReminder: (_, _) => pending.future,
+      );
+      await voice.handleCall(const MethodCall('start'));
+      final turn = voice.handleCall(
+        const MethodCall('recognized', 'nhắc uống nước'),
+      );
+      await voice.handleCall(const MethodCall('stopped'));
+      pending.complete(ReminderIntent(ReminderIntentKind.set, reminder: draft));
+      await turn;
+      expect(calls.map((call) => call.method), ['listen']);
+    });
+
+    test('không lên lịch nếu thời gian quá gần khi xác nhận', () async {
+      final calls = <MethodCall>[];
+      var current = now;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return null;
+      });
+      final voice = VoiceConversation(
+        initialize: () async {},
+        reply: (_) async => 'Chào cậu',
+        save: (_, _) async {},
+        channel: channel,
+        now: () => current,
+        interpretReminder: (_, _) async =>
+            ReminderIntent(ReminderIntentKind.set, reminder: draft),
+      );
+      await voice.handleCall(const MethodCall('start'));
+      await voice.handleCall(const MethodCall('recognized', 'nhắc uống nước'));
+      current = DateTime(2027, 1, 3, 14, 59);
+      await voice.handleCall(const MethodCall('recognized', 'đồng ý'));
+      expect(calls.where((call) => call.method == 'scheduleReminder'), isEmpty);
+      expect(
+        calls.where((call) => call.method == 'speak').last.arguments,
+        contains('quá gần'),
+      );
+    });
+  });
 
   test('tự nghe tiếp sau khi trả lời và đọc xong', () async {
     final calls = <String>[];

@@ -2,17 +2,23 @@ package com.example.lumi_companion
 
 import android.content.Intent
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.pm.PackageManager
+import android.database.sqlite.SQLiteException
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.util.Log
 import androidx.core.app.NotificationManagerCompat
 import com.example.lumi_companion.overlay.OverlayService
 import com.example.lumi_companion.overlay.VoiceConversationService
+import com.example.lumi_companion.reminder.ReminderScheduler
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.MethodCall
 
 class MainActivity : FlutterActivity() {
     private val channelName = "com.example.lumi_companion/overlay"
@@ -48,8 +54,55 @@ class MainActivity : FlutterActivity() {
                     }
                     result.success(true)
                 }
+                "getReminderStatus", "setReminderQuiet", "openReminderExactSettings",
+                "openReminderNotificationSettings" -> handleReminderCall(call, result)
                 else -> result.notImplemented()
             }
+        }
+    }
+
+    private fun handleReminderCall(call: MethodCall, result: MethodChannel.Result) {
+        try {
+            when (call.method) {
+                "getReminderStatus" -> {
+                    ReminderScheduler.restore(this)
+                    result.success(ReminderScheduler.status(this))
+                }
+                "setReminderQuiet" -> {
+                    val quiet = call.arguments as? Boolean
+                    if (quiet == null) {
+                        result.error("REMINDER_INVALID", "Trạng thái yên lặng không hợp lệ.", null)
+                        return
+                    }
+                    ReminderScheduler.setQuiet(this, quiet)
+                    ReminderScheduler.restore(this)
+                    result.success(null)
+                }
+                "openReminderExactSettings" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !ReminderScheduler.canSchedule(this)) {
+                        startActivity(
+                            Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
+                                .setData(Uri.parse("package:$packageName")),
+                        )
+                    }
+                    result.success(null)
+                }
+                "openReminderNotificationSettings" -> {
+                    startActivity(ReminderScheduler.notificationSettingsIntent(this))
+                    result.success(null)
+                }
+            }
+        } catch (error: ActivityNotFoundException) {
+            result.error("REMINDER_SETTINGS", "Không tìm thấy màn hình cài đặt quyền.", null)
+        } catch (error: SecurityException) {
+            Log.e("LumiReminder", "Không thể mở cài đặt hoặc khôi phục lời nhắc.", error)
+            result.error("REMINDER_PERMISSION", "Không thể truy cập quyền nhắc việc.", null)
+        } catch (error: SQLiteException) {
+            Log.e("LumiReminder", "Không thể đọc lời nhắc.", error)
+            result.error("REMINDER_STORAGE", "Không thể đọc lời nhắc trên điện thoại.", null)
+        } catch (error: IllegalStateException) {
+            Log.e("LumiReminder", "Không thể cập nhật lời nhắc.", error)
+            result.error("REMINDER_FAILED", "Không thể cập nhật nhắc việc.", null)
         }
     }
 

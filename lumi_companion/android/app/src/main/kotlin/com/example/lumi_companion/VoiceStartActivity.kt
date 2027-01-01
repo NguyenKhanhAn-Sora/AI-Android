@@ -38,7 +38,12 @@ class VoiceStartActivity : Activity() {
                 "Lumi sẽ nghe từng lượt sau khi cậu bắt đầu. Âm thanh có thể được gửi tới " +
                     "dịch vụ nhận dạng giọng nói; lời nói, hồ sơ và một phần lịch sử được " +
                     "gửi tới Gemini, có thể dùng hạn mức hoặc phát sinh phí. " +
-                    "Cậu có thể dừng bằng nút Dừng trên màn hình hoặc thông báo.",
+                    if (VoiceConversationService.isWakeActive) {
+                        "Nút Dừng trên màn hình kết thúc đối thoại; " +
+                            "nút Tắt nghe câu gọi trong thông báo tắt micro."
+                    } else {
+                        "Cậu có thể dừng bằng nút Dừng trên màn hình hoặc thông báo."
+                    },
             )
             .setNegativeButton("Hủy") { _, _ -> finish() }
             .setPositiveButton("Bắt đầu") { _, _ ->
