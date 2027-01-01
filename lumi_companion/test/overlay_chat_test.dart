@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -140,6 +142,7 @@ void main() {
     });
 
     final fake = FakeGemini();
+    final voiceEvents = StreamController<Map<String, String?>>.broadcast();
     var minimized = false;
     await tester.pumpWidget(
       MaterialApp(
@@ -147,6 +150,7 @@ void main() {
           apiKey: 'fake-key',
           compact: true,
           geminiService: fake,
+          voiceEvents: voiceEvents.stream,
           onMinimize: () => minimized = true,
         ),
       ),
@@ -223,6 +227,30 @@ void main() {
     );
     expect(find.textContaining('Không thể đọc câu trả lời'), findsOneWidget);
 
+    await tester.enterText(find.byType(TextField), 'Nháp chưa gửi');
+    voiceEvents.add({'type': 'started'});
+    voiceEvents.add({'type': 'user', 'text': 'Lời nói thử'});
+    voiceEvents.add({'type': 'assistant', 'text': 'Đáp lời thử'});
+    await tester.pump();
+    expect(tester.widget<TextField>(find.byType(TextField)).enabled, isFalse);
+    expect(find.text('Lời nói thử'), findsOneWidget);
+    expect(find.text('Đáp lời thử'), findsOneWidget);
+    expect(
+      await tester
+          .state<ChatScreenState>(find.byType(ChatScreen))
+          .prepareForVoice(),
+      isFalse,
+    );
+    voiceEvents.add({'type': 'ended'});
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(tester.widget<TextField>(find.byType(TextField)).enabled, isTrue);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      'Nháp chưa gửi',
+    );
+
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(380, 420);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -243,6 +271,7 @@ void main() {
     expect(minimized, isTrue);
 
     await tester.pumpWidget(const SizedBox.shrink());
+    await voiceEvents.close();
     await DatabaseService().closeDatabase();
     messenger.setMockMethodCallHandler(database, null);
     messenger.setMockMethodCallHandler(battery, null);

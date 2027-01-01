@@ -28,7 +28,7 @@ class VoiceStartActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         OverlayService.onVoicePromptVisibilityChanged?.invoke(false)
-        if (VoiceConversationService.isRunning) {
+        if (VoiceConversationService.isRunning && !VoiceConversationService.isWakeActive) {
             showErrorAndFinish("Lumi đang trong phiên đối thoại.")
             return
         }
@@ -76,9 +76,12 @@ class VoiceStartActivity : Activity() {
                 if (error == null) finish() else showErrorAndFinish(error)
             }
         }
-        handler.postDelayed(timeout, 15000)
+        handler.postDelayed(timeout, 25000)
         try {
             val intent = Intent(this, VoiceConversationService::class.java)
+            if (VoiceConversationService.isWakeActive) {
+                intent.action = VoiceConversationService.ACTION_START_MANUAL
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent)
             else startService(intent)
         } catch (error: SecurityException) {

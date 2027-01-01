@@ -21,6 +21,8 @@ class ChatScreen extends StatefulWidget {
   final bool compact;
   final VoidCallback? onMinimize;
   final GeminiService? geminiService;
+  final Stream<Map<String, String?>>? voiceEvents;
+  final Future<void> Function()? onVoiceReady;
 
   const ChatScreen({
     super.key,
@@ -28,13 +30,15 @@ class ChatScreen extends StatefulWidget {
     this.compact = false,
     this.onMinimize,
     this.geminiService,
+    this.voiceEvents,
+    this.onVoiceReady,
   });
 
   @override
-  State<ChatScreen> createState() => _ChatScreenState();
+  State<ChatScreen> createState() => ChatScreenState();
 }
 
-class _ChatScreenState extends State<ChatScreen>
+class ChatScreenState extends State<ChatScreen>
     with TickerProviderStateMixin, WidgetsBindingObserver {
   static const _speechChannel = MethodChannel(
     'com.example.lumi_companion/speech_input',
@@ -50,6 +54,8 @@ class _ChatScreenState extends State<ChatScreen>
   bool _isSpeaking = false;
   bool _isListening = false;
   bool _speechConsentGiven = false;
+  bool _voiceMode = false;
+  StreamSubscription<Map<String, String?>>? _voiceSubscription;
   LumiEmotion _currentEmotion = LumiEmotion.neutral;
   final BatteryService _batteryService = BatteryService();
   final SystemEventListener _eventListener = SystemEventListener();
@@ -66,6 +72,7 @@ class _ChatScreenState extends State<ChatScreen>
         widget.geminiService ?? GeminiService(apiKey: widget.apiKey);
     _animationService = AnimationService(vsync: this);
     WidgetsBinding.instance.addObserver(this);
+    _voiceSubscription = widget.voiceEvents?.listen(_handleVoiceEvent);
     _loadUserProfileAndMemory();
     _startSystemMonitoring();
   }
@@ -191,6 +198,9 @@ class _ChatScreenState extends State<ChatScreen>
         _isInitializing = false;
       });
       _setEmotion(LumiEmotion.happy);
+      if (widget.onVoiceReady != null) {
+        await widget.onVoiceReady!();
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -198,6 +208,78 @@ class _ChatScreenState extends State<ChatScreen>
         _initializationError = 'Không thể tải hội thoại: $e';
       });
     }
+  }
+
+  void _handleVoiceEvent(Map<String, String?> event) {
+    if (!mounted) return;
+    switch (event['type']) {
+      case 'started':
+        setState(() => _voiceMode = true);
+        break;
+      case 'user':
+      case 'assistant':
+        final text = event['text'];
+        if (text != null && text.isNotEmpty) {
+          _addMessage(
+            text,
+            event['type'] == 'user' ? MessageType.user : MessageType.assistant,
+          );
+        }
+        break;
+      case 'ended':
+        _refreshAfterVoice();
+        break;
+    }
+  }
+
+  Future<void> _refreshAfterVoice() async {
+    setState(() {
+      _voiceMode = false;
+      _isInitializing = true;
+      _initializationError = null;
+    });
+    try {
+      final profile = await PreferencesService.getUserProfile();
+      final memory = await MemoryService.buildUserContext();
+      final history = await PreferencesService.getChatHistory();
+      await _geminiService.initializeChat(
+        userProfile: profile,
+        userMemory: memory,
+        recentHistory: history,
+      );
+      if (mounted) setState(() => _isInitializing = false);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _isInitializing = false;
+        _initializationError = 'Không thể cập nhật hội thoại: $error';
+      });
+    }
+  }
+
+  Future<bool> prepareForVoice() async {
+    if (_isInitializing ||
+        _isLoading ||
+        _isListening ||
+        _voiceMode ||
+        _initializationError != null) {
+      return false;
+    }
+    if (_isSpeaking) {
+      setState(() => _isSpeaking = false);
+      try {
+        await _ttsService?.stop();
+      } catch (error) {
+        if (mounted) _showVoiceError('Không thể dừng giọng nói: $error');
+        return false;
+      }
+    }
+    return mounted &&
+        !_isLoading &&
+        !_isListening &&
+        !_isInitializing &&
+        !_voiceMode &&
+        _initializationError == null;
   }
 
   void _addMessage(String content, MessageType type) {
@@ -219,6 +301,7 @@ class _ChatScreenState extends State<ChatScreen>
     if (_isLoading ||
         _isInitializing ||
         _isListening ||
+        _voiceMode ||
         _initializationError != null) {
       return;
     }
@@ -317,6 +400,7 @@ class _ChatScreenState extends State<ChatScreen>
     if (_isListening ||
         _isLoading ||
         _isInitializing ||
+        _voiceMode ||
         _initializationError != null) {
       return;
     }
@@ -374,6 +458,7 @@ class _ChatScreenState extends State<ChatScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _systemTimer?.cancel();
+    _voiceSubscription?.cancel();
     _controller.dispose();
     _ttsService?.stop();
     _animationService.dispose();
@@ -462,6 +547,7 @@ class _ChatScreenState extends State<ChatScreen>
               style: TextStyle(fontSize: 12),
             ),
           ),
+          if (_voiceMode) const Text('Đang đối thoại bằng giọng nói'),
           // Messages list with idle animation
           Expanded(
             child: _isInitializing
@@ -556,13 +642,15 @@ class _ChatScreenState extends State<ChatScreen>
                     enabled:
                         !_isLoading &&
                         !_isInitializing &&
+                        !_voiceMode &&
                         _initializationError == null,
                   ),
                 ),
                 IconButton(
                   tooltip: 'Nhập bằng giọng nói',
                   onPressed:
-                      _isListening ||
+                      _voiceMode ||
+                          _isListening ||
                           _isLoading ||
                           _isInitializing ||
                           _initializationError != null
@@ -585,6 +673,7 @@ class _ChatScreenState extends State<ChatScreen>
                         _isLoading ||
                             _isInitializing ||
                             _isListening ||
+                            _voiceMode ||
                             _initializationError != null
                         ? null
                         : () {

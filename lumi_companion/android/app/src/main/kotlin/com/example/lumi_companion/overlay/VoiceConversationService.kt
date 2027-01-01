@@ -42,9 +42,14 @@ class VoiceConversationService : Service() {
         private const val CHANNEL_ID = "lumi_voice_conversation"
         private const val NOTIFICATION_ID = 1002
         private const val ACTION_STOP = "com.example.lumi_companion.STOP_VOICE"
+        const val ACTION_START_WAKE = "com.example.lumi_companion.START_WAKE"
+        const val ACTION_START_MANUAL = "com.example.lumi_companion.START_MANUAL_VOICE"
         var isRunning = false
             private set
+        var isWakeActive = false
+            private set
         var onStartResult: ((String?) -> Unit)? = null
+        var onWakeStateChanged: ((Boolean) -> Unit)? = null
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -60,6 +65,28 @@ class VoiceConversationService : Service() {
     private data class Speech(val id: String, val text: String, val result: MethodChannel.Result)
     private var speech: Speech? = null
     private var stopped = false
+    private var wakeMode = false
+    private var inConversation = false
+    private var waitingForVoicePreparation = false
+    private var waitingForDetectorRelease = false
+    private var greetingPending = false
+    private var wakeDetector: WakeWordDetector? = null
+    private var conversationGeneration = 0
+    private val resumeWake = Runnable {
+        if (!stopped && wakeMode && !inConversation && !waitingForVoicePreparation) {
+            startWakeDetector()
+        }
+    }
+    private val voicePreparationTimeout = Runnable {
+        if (waitingForDetectorRelease) {
+            val message = "Không thể chuyển micro sang đối thoại. Chế độ nghe đã dừng."
+            completeStart(message)
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            stopSelf()
+        } else if (waitingForVoicePreparation) {
+            endWithMessage("Không thể chuẩn bị đối thoại. Vui lòng thử lại.")
+        }
+    }
     private val startupTimeout = Runnable { endWithMessage("Không thể khởi động đối thoại. Vui lòng thử lại.") }
     private val listenTimeout = Runnable { endWithMessage("Lumi đã dừng nghe vì không có lời nói.") }
     private val speakTimeout = Runnable {
@@ -79,33 +106,146 @@ class VoiceConversationService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_START_MANUAL) {
+            if (isRunning) {
+                startManualConversation()
+            } else {
+                completeStart("Chế độ nghe câu gọi đã dừng. Vui lòng thử lại.")
+                stopSelf()
+            }
+            return START_NOT_STICKY
+        }
         if (isRunning) {
-            onStartResult?.invoke(null)
+            onStartResult?.invoke("Lumi đang sử dụng micro. Hãy dừng phiên hiện tại trước.")
             onStartResult = null
             return START_NOT_STICKY
         }
         try {
-            val notification = buildNotification("Đang chuẩn bị đối thoại")
+            wakeMode = intent?.action == ACTION_START_WAKE
+            val notification = buildNotification(
+                if (wakeMode) "Đang chuẩn bị nghe câu gọi" else "Đang chuẩn bị đối thoại",
+            )
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
-            showStatus()
-            initializeTts()
-            startEngine()
             isRunning = true
-            onStartResult?.invoke(null)
+            if (wakeMode) {
+                startWakeDetector()
+            } else {
+                showStatus()
+                initializeTts()
+                startEngine()
+                completeStart(null)
+            }
         } catch (error: Exception) {
             Log.e(TAG, "Không thể bắt đầu đối thoại", error)
             val message = "Không thể bắt đầu đối thoại. Kiểm tra quyền micro và thử lại."
-            if (onStartResult != null) onStartResult?.invoke(message)
+            if (onStartResult != null) completeStart(message)
             else Toast.makeText(this, message, Toast.LENGTH_LONG).show()
             stopSelf()
-        } finally {
-            onStartResult = null
         }
         return START_NOT_STICKY
+    }
+
+    private fun completeStart(error: String?) {
+        val callback = onStartResult
+        onStartResult = null
+        callback?.invoke(error)
+    }
+
+    private fun startWakeDetector() {
+        if (stopped || !wakeMode) return
+        updateStatus("Đang chuẩn bị nghe câu gọi")
+        val detector = WakeWordDetector(
+            context = this,
+            onReady = {
+                if (!stopped) {
+                    if (!isWakeActive) {
+                        isWakeActive = true
+                        onWakeStateChanged?.invoke(true)
+                        completeStart(null)
+                    }
+                    updateStatus("Đang chờ gọi Lumi")
+                }
+            },
+            onDetected = { onWakeDetected() },
+            onError = { message ->
+                if (onStartResult != null) completeStart(message)
+                else Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                stopSelf()
+            },
+        )
+        wakeDetector = detector
+        detector.start()
+    }
+
+    private fun onWakeDetected() {
+        if (stopped || !wakeMode || waitingForVoicePreparation) return
+        wakeDetector = null
+        prepareConversation(greet = true)
+    }
+
+    private fun startManualConversation() {
+        if (!isRunning || !wakeMode || !isWakeActive) {
+            completeStart("Chế độ nghe câu gọi chưa sẵn sàng.")
+            return
+        }
+        if (inConversation || waitingForVoicePreparation) {
+            completeStart("Lumi đang trong phiên đối thoại.")
+            return
+        }
+        handler.removeCallbacks(resumeWake)
+        val detector = wakeDetector
+        if (detector == null) {
+            prepareConversation(greet = false)
+            return
+        }
+        waitingForVoicePreparation = true
+        waitingForDetectorRelease = true
+        updateStatus("Đang chuyển sang đối thoại")
+        handler.postDelayed(voicePreparationTimeout, 20000)
+        detector.stop {
+            if (stopped || !waitingForDetectorRelease) return@stop
+            wakeDetector = null
+            waitingForDetectorRelease = false
+            handler.removeCallbacks(voicePreparationTimeout)
+            waitingForVoicePreparation = false
+            prepareConversation(greet = false)
+        }
+    }
+
+    private fun prepareConversation(greet: Boolean) {
+        waitingForVoicePreparation = true
+        updateStatus("Đang chuẩn bị đối thoại")
+        handler.postDelayed(voicePreparationTimeout, 20000)
+        val prepareVoice = OverlayService.onPrepareVoice
+        if (prepareVoice == null) {
+            endWithMessage("Hãy bật Lumi nổi trước khi dùng câu gọi.")
+            return
+        }
+        prepareVoice { ready ->
+            if (!waitingForVoicePreparation || stopped) return@prepareVoice
+            waitingForVoicePreparation = false
+            handler.removeCallbacks(voicePreparationTimeout)
+            if (!ready) {
+                endWithMessage("Chat Lumi đang bận hoặc chưa sẵn sàng. Vui lòng thử lại.")
+            } else {
+                try {
+                    inConversation = true
+                    greetingPending = greet
+                    OverlayService.onVoiceEvent?.invoke("started", null)
+                    showStatus()
+                    initializeTts()
+                    startEngine()
+                    completeStart(null)
+                } catch (error: Exception) {
+                    Log.e(TAG, "Không thể mở đối thoại sau câu gọi", error)
+                    endWithMessage("Không thể bắt đầu đối thoại. Vui lòng thử lại.")
+                }
+            }
+        }
     }
 
     private fun buildNotification(status: String): Notification {
@@ -125,7 +265,7 @@ class VoiceConversationService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("Đối thoại với Lumi")
+            .setContentTitle(if (wakeMode) "Nghe câu gọi Lumi" else "Đối thoại với Lumi")
             .setContentText(status)
             .setContentIntent(open)
             .setOngoing(true)
@@ -198,7 +338,10 @@ class VoiceConversationService : Service() {
                 "speak" -> {
                     val text = call.arguments as? String
                     if (text.isNullOrBlank()) result.error("VOICE_EMPTY", "Không có nội dung để đọc.", null)
-                    else startSpeaking(text, result)
+                    else {
+                        if (wakeMode) OverlayService.onVoiceEvent?.invoke("assistant", text)
+                        startSpeaking(text, result)
+                    }
                 }
                 "warning" -> {
                     Toast.makeText(this, call.arguments as? String ?: "Không thể lưu hội thoại.", Toast.LENGTH_LONG).show()
@@ -222,6 +365,17 @@ class VoiceConversationService : Service() {
     }
 
     private fun startListening(result: MethodChannel.Result) {
+        if (greetingPending) {
+            greetingPending = false
+            startSpeaking("Mình nghe đây.", object : MethodChannel.Result {
+                override fun success(value: Any?) { if (!stopped && inConversation) startListening(result) }
+                override fun error(code: String, message: String?, details: Any?) {
+                    result.error(code, message, details)
+                }
+                override fun notImplemented() { result.notImplemented() }
+            })
+            return
+        }
         if (recognizer != null || speech != null) {
             result.error("VOICE_BUSY", "Lumi đang xử lý lượt trước.", null)
             return
@@ -262,6 +416,7 @@ class VoiceConversationService : Service() {
                         endWithMessage("Lumi không nhận được lời nói.")
                     } else {
                         updateStatus("Lumi đang suy nghĩ...")
+                        if (wakeMode) OverlayService.onVoiceEvent?.invoke("user", text)
                         channel?.invokeMethod("recognized", text)
                     }
                 }
@@ -288,13 +443,15 @@ class VoiceConversationService : Service() {
         handler.removeCallbacks(listenTimeout)
         val current = recognizer
         recognizer = null
+        current?.cancel()
         current?.destroy()
     }
 
     private fun initializeTts() {
+        val generation = conversationGeneration
         tts = TextToSpeech(applicationContext) { status ->
             handler.post {
-                if (stopped) return@post
+                if (stopped || generation != conversationGeneration) return@post
                 val speaker = tts
                 if (status != TextToSpeech.SUCCESS || speaker == null ||
                     speaker.setLanguage(Locale.forLanguageTag("vi-VN")) < 0
@@ -354,13 +511,23 @@ class VoiceConversationService : Service() {
 
     private fun endWithMessage(message: String) {
         if (stopped) return
-        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
-        stopSelf()
+        if (onStartResult != null) completeStart(message)
+        else Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        if (wakeMode) {
+            waitingForVoicePreparation = false
+            waitingForDetectorRelease = false
+            handler.removeCallbacks(voicePreparationTimeout)
+            stopConversation()
+            updateStatus("Đang chuẩn bị nghe câu gọi")
+            handler.removeCallbacks(resumeWake)
+            handler.postDelayed(resumeWake, 500)
+        } else {
+            stopSelf()
+        }
     }
 
-    override fun onDestroy() {
-        stopped = true
-        isRunning = false
+    private fun stopConversation() {
+        conversationGeneration++
         handler.removeCallbacks(listenTimeout)
         handler.removeCallbacks(speakTimeout)
         handler.removeCallbacks(startupTimeout)
@@ -368,6 +535,8 @@ class VoiceConversationService : Service() {
         tts?.stop()
         tts?.shutdown()
         tts = null
+        ttsReady = false
+        ttsFailed = false
         speech = null
         channel?.invokeMethod("stopped", null)
         channel?.setMethodCallHandler(null)
@@ -377,6 +546,26 @@ class VoiceConversationService : Service() {
         statusView?.let { windowManager.removeView(it) }
         statusView = null
         statusText = null
+        if (inConversation) {
+            inConversation = false
+            OverlayService.onVoiceEvent?.invoke("ended", null)
+        }
+        greetingPending = false
+    }
+
+    override fun onDestroy() {
+        stopped = true
+        isRunning = false
+        handler.removeCallbacks(voicePreparationTimeout)
+        handler.removeCallbacks(resumeWake)
+        wakeDetector?.stop()
+        wakeDetector = null
+        stopConversation()
+        if (isWakeActive) {
+            isWakeActive = false
+            onWakeStateChanged?.invoke(false)
+        }
+        completeStart("Chế độ nghe câu gọi đã dừng.")
         super.onDestroy()
     }
 }

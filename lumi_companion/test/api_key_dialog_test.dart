@@ -98,6 +98,7 @@ void main() {
     await tester.pumpWidget(const MyApp());
     await tester.pumpAndSettle();
 
+    await tester.ensureVisible(find.text('Emotions'));
     await tester.tap(find.text('Emotions'));
     await tester.pumpAndSettle();
     expect(find.text('Lumi Emotion Showcase'), findsOneWidget);
@@ -107,6 +108,7 @@ void main() {
     await tester.pumpAndSettle();
 
     for (var i = 0; i < 2; i++) {
+      await tester.ensureVisible(find.text('Trong app'));
       await tester.tap(find.text('Trong app'));
       await tester.pumpAndSettle();
       expect(find.byType(FloatingOverlayScreen), findsOneWidget);
@@ -205,4 +207,100 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     debugDefaultTargetPlatformOverride = null;
   });
+
+  testWidgets(
+    'chỉ bật nghe câu gọi sau đồng ý, cấp quyền và Android xác nhận',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      savedKey = 'test-api-key';
+      var wakeActive = false;
+      var microphoneGranted = false;
+      var startFails = false;
+      var starts = 0;
+      var requests = 0;
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(permissions, (call) async {
+        if (call.method == 'checkPermissionStatus') return 1;
+        if (call.method == 'requestPermissions') {
+          requests++;
+          return {
+            for (final value in call.arguments as List)
+              value: microphoneGranted ? 1 : 0,
+          };
+        }
+        throw MissingPluginException(call.method);
+      });
+      messenger.setMockMethodCallHandler(overlay, (call) async {
+        switch (call.method) {
+          case 'isOverlayActive':
+            return true;
+          case 'isWakeActive':
+            return wakeActive;
+          case 'startWake':
+            starts++;
+            if (startFails) {
+              throw PlatformException(code: 'FAILED', message: 'lỗi mở micro');
+            }
+            wakeActive = true;
+            return true;
+          case 'stopWake':
+            wakeActive = false;
+            return true;
+        }
+        throw MissingPluginException(call.method);
+      });
+
+      await tester.pumpWidget(const MyApp());
+      await tester.pumpAndSettle();
+      final toggle = find.text('Gọi “Lumi ơi”');
+      await tester.ensureVisible(toggle);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Hủy'));
+      await tester.pumpAndSettle();
+      expect(requests, 0);
+      expect(starts, 0);
+
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Bật'));
+      await tester.pumpAndSettle();
+      expect(starts, 0);
+      expect(find.textContaining('Cần cho phép micro'), findsOneWidget);
+
+      microphoneGranted = true;
+      startFails = true;
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Bật'));
+      await tester.pumpAndSettle();
+      expect(find.text('lỗi mở micro'), findsOneWidget);
+      expect(
+        tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+        isFalse,
+      );
+
+      startFails = false;
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Bật'));
+      await tester.pumpAndSettle();
+      expect(wakeActive, isTrue);
+      expect(
+        tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+        isTrue,
+      );
+
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(wakeActive, isFalse);
+      expect(
+        tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+        isFalse,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
 }

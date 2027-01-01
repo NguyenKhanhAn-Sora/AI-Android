@@ -55,6 +55,8 @@ class OverlayService : Service() {
         var onStateChanged: ((Boolean) -> Unit)? = null
         var onStartResult: ((String?) -> Unit)? = null
         var onVoicePromptVisibilityChanged: ((Boolean) -> Unit)? = null
+        var onPrepareVoice: (((Boolean) -> Unit) -> Unit)? = null
+        var onVoiceEvent: ((String, String?) -> Unit)? = null
     }
 
     private lateinit var windowManager: WindowManager
@@ -220,6 +222,22 @@ class OverlayService : Service() {
             setOnClickListener { stopSelf() }
         }
         root.addView(close, FrameLayout.LayoutParams(dp(36), dp(36), Gravity.TOP or Gravity.END))
+
+        onPrepareVoice = { callback ->
+            val existingChannel = chatChannel
+            if (existingChannel == null) {
+                callback(true)
+            } else {
+                existingChannel.invokeMethod("prepareVoice", null, object : MethodChannel.Result {
+                    override fun success(result: Any?) { callback(chatChannel === existingChannel && result == true) }
+                    override fun error(code: String, message: String?, details: Any?) { callback(false) }
+                    override fun notImplemented() { callback(false) }
+                })
+            }
+        }
+        onVoiceEvent = { type, text ->
+            chatChannel?.invokeMethod("voiceEvent", mapOf("type" to type, "text" to text))
+        }
 
         val saved = getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
         val bounds = screenBounds()
@@ -490,6 +508,8 @@ class OverlayService : Service() {
         overlayView?.let { windowManager.removeView(it) }
         overlayView = null
         onVoicePromptVisibilityChanged = null
+        onPrepareVoice = null
+        onVoiceEvent = null
         layout = null
         isRunning = false
         onStateChanged?.invoke(false)

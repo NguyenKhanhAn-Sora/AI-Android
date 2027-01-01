@@ -60,6 +60,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool? _isOverlayActive;
   bool _isOverlayBusy = false;
   String? _overlayError;
+  bool? _isWakeActive;
+  bool _isWakeBusy = false;
+  String? _wakeError;
   bool get _isAndroid =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
   String? _apiKey;
@@ -73,6 +76,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (_isAndroid) {
       platform.setMethodCallHandler(_handleOverlayEvent);
       _syncOverlayState();
+      _syncWakeState();
     }
     _loadData();
   }
@@ -81,6 +85,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && _isAndroid && !_isOverlayBusy) {
       _syncOverlayState();
+    }
+    if (state == AppLifecycleState.resumed && _isAndroid && !_isWakeBusy) {
+      _syncWakeState();
     }
   }
 
@@ -99,6 +106,114 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _isOverlayActive = call.arguments as bool;
         _overlayError = null;
       });
+    } else if (call.method == 'wakeStateChanged' &&
+        call.arguments is bool &&
+        mounted) {
+      setState(() {
+        _isWakeActive = call.arguments as bool;
+        _wakeError = null;
+      });
+    }
+  }
+
+  Future<void> _syncWakeState() async {
+    try {
+      final active = await platform.invokeMethod<bool>('isWakeActive');
+      if (active == null) throw StateError('Không nhận được trạng thái micro.');
+      if (mounted) setState(() => _isWakeActive = active);
+    } on PlatformException catch (error) {
+      if (mounted) setState(() => _wakeError = error.message ?? error.code);
+    } on MissingPluginException {
+      if (mounted) {
+        setState(() => _wakeError = 'Không tìm thấy chế độ câu gọi.');
+      }
+    } on StateError catch (error) {
+      if (mounted) setState(() => _wakeError = error.message);
+    }
+  }
+
+  Future<void> _setWakeActive(bool enabled) async {
+    if (_isWakeBusy) return;
+    if (enabled &&
+        (_isOverlayActive != true || _apiKey?.trim().isNotEmpty != true)) {
+      setState(
+        () =>
+            _wakeError = 'Hãy bật Lumi nổi và thiết lập Gemini API key trước.',
+      );
+      return;
+    }
+    if (enabled) {
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Nghe câu gọi Lumi'),
+          content: const Text(
+            'Micro sẽ nghe nền khi tính năng được bật. Câu gọi được nhận dạng '
+            'trên máy, nhưng có thể nhận nhầm. Sau khi Lumi đáp, lời nói có '
+            'thể được dịch vụ nhận dạng xử lý trực tuyến và tự động gửi cùng '
+            'hồ sơ, một phần lịch sử tới Gemini. Có thể dùng hạn mức hoặc '
+            'phát sinh phí. Nghe nền cũng tốn pin. Tắt bằng công tắc hoặc thông báo.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Hủy'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Bật'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || accepted != true) return;
+    }
+    setState(() {
+      _isWakeBusy = true;
+      _wakeError = null;
+    });
+    try {
+      if (enabled) {
+        var notifications = await Permission.notification.status;
+        if (!notifications.isGranted) {
+          notifications = await Permission.notification.request();
+        }
+        if (!notifications.isGranted) {
+          if (mounted) {
+            setState(
+              () => _wakeError = 'Cần bật thông báo Lumi để có nút dừng micro.',
+            );
+          }
+          return;
+        }
+        final permission = await Permission.microphone.request();
+        if (!permission.isGranted) {
+          if (mounted) {
+            setState(
+              () => _wakeError = 'Cần cho phép micro trong cài đặt ứng dụng.',
+            );
+          }
+          return;
+        }
+      }
+      if (!mounted) return;
+      final success = await platform.invokeMethod<bool>(
+        enabled ? 'startWake' : 'stopWake',
+      );
+      if (success != true) {
+        throw StateError('Không nhận được xác nhận từ Android.');
+      }
+      if (mounted) await _syncWakeState();
+    } on PlatformException catch (error) {
+      if (mounted) setState(() => _wakeError = error.message ?? error.code);
+    } on MissingPluginException {
+      if (mounted) {
+        setState(() => _wakeError = 'Không tìm thấy chế độ câu gọi.');
+      }
+    } on StateError catch (error) {
+      if (mounted) setState(() => _wakeError = error.message);
+    } finally {
+      if (mounted) setState(() => _isWakeBusy = false);
     }
   }
 
@@ -337,6 +452,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       foregroundColor: Colors.white,
                     ),
                   ),
+                  if (_isAndroid)
+                    SwitchListTile(
+                      title: const Text('Gọi “Lumi ơi”'),
+                      subtitle: Text(
+                        _wakeError ??
+                            (_isWakeBusy
+                                ? 'Đang thay đổi trạng thái...'
+                                : _isWakeActive == true
+                                ? 'Chế độ gọi Lumi đang bật'
+                                : 'Chỉ nghe khi cậu bật tính năng này'),
+                      ),
+                      value: _isWakeActive == true,
+                      onChanged: _isWakeBusy || _isWakeActive == null
+                          ? null
+                          : _setWakeActive,
+                    ),
                   const SizedBox(width: 15),
                   ElevatedButton.icon(
                     onPressed: () => Navigator.push(

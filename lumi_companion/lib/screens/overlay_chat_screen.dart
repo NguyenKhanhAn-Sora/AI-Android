@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lumi_companion/screens/chat_screen.dart';
@@ -18,7 +20,10 @@ class _OverlayChatAppState extends State<OverlayChatApp> {
   String? _apiKey;
   String? _error;
   bool _loading = true;
-  int _keyVersion = 0;
+  GlobalKey<ChatScreenState> _chatKey = GlobalKey<ChatScreenState>();
+  Completer<void> _chatReady = Completer<void>();
+  Future<void>? _keyLoading;
+  final _voiceEvents = StreamController<Map<String, String?>>.broadcast();
 
   @override
   void initState() {
@@ -27,20 +32,45 @@ class _OverlayChatAppState extends State<OverlayChatApp> {
     _loadApiKey();
   }
 
-  Future<void> _handleNativeCall(MethodCall call) async {
+  Future<dynamic> _handleNativeCall(MethodCall call) async {
     if (call.method == 'opened') {
       await _loadApiKey();
     } else if (call.method == 'hidden') {
       FocusManager.instance.primaryFocus?.unfocus();
+    } else if (call.method == 'voiceEvent') {
+      final args = call.arguments;
+      if (args is Map && args['type'] is String) {
+        _voiceEvents.add({
+          'type': args['type'] as String,
+          'text': args['text'] is String ? args['text'] as String : null,
+        });
+      }
+    } else if (call.method == 'prepareVoice') {
+      return _prepareVoice();
     }
   }
 
   Future<void> _loadApiKey() async {
+    final pending = _keyLoading;
+    if (pending != null) return pending;
+    final loading = _readApiKey();
+    _keyLoading = loading;
+    try {
+      await loading;
+    } finally {
+      _keyLoading = null;
+    }
+  }
+
+  Future<void> _readApiKey() async {
     try {
       final key = await PreferencesService.getApiKey();
       if (!mounted) return;
       setState(() {
-        if (_apiKey != key) _keyVersion++;
+        if (_apiKey != key) {
+          _chatKey = GlobalKey<ChatScreenState>();
+          _chatReady = Completer<void>();
+        }
         _apiKey = key;
         _error = null;
         _loading = false;
@@ -52,6 +82,17 @@ class _OverlayChatAppState extends State<OverlayChatApp> {
         _error = 'Không thể đọc API key: $error';
         _loading = false;
       });
+    }
+  }
+
+  Future<bool> _prepareVoice() async {
+    await _loadApiKey();
+    if (!mounted || _apiKey == null || _apiKey!.trim().isEmpty) return false;
+    try {
+      await _chatReady.future.timeout(const Duration(seconds: 15));
+      return await _chatKey.currentState?.prepareForVoice() ?? false;
+    } on TimeoutException {
+      return false;
     }
   }
 
@@ -76,11 +117,13 @@ class _OverlayChatAppState extends State<OverlayChatApp> {
   @override
   void dispose() {
     _channel.setMethodCallHandler(null);
+    _voiceEvents.close();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final ready = _chatReady;
     return MaterialApp(
       scaffoldMessengerKey: _messengerKey,
       debugShowCheckedModeBanner: false,
@@ -118,10 +161,14 @@ class _OverlayChatAppState extends State<OverlayChatApp> {
               ),
             )
           : ChatScreen(
-              key: ValueKey(_keyVersion),
+              key: _chatKey,
               apiKey: _apiKey!,
               compact: true,
               onMinimize: _minimize,
+              voiceEvents: _voiceEvents.stream,
+              onVoiceReady: () async {
+                if (!ready.isCompleted) ready.complete();
+              },
             ),
     );
   }

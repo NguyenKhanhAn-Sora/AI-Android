@@ -5,6 +5,15 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+repositories {
+    ivy {
+        url = uri("https://github.com/k2-fsa/sherpa-onnx/releases/download")
+        patternLayout { artifact("v[revision]/[artifact]-[revision].[ext]") }
+        metadataSources { artifact() }
+        content { includeModule("com.k2fsa.sherpa", "sherpa-onnx") }
+    }
+}
+
 android {
     namespace = "com.example.lumi_companion"
     compileSdk = 37
@@ -45,6 +54,7 @@ android {
 }
 
 dependencies {
+    implementation("com.k2fsa.sherpa:sherpa-onnx:2.0.4@aar")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
     implementation(platform("androidx.compose:compose-bom:2025.05.01"))
     implementation("androidx.compose.ui:ui")
