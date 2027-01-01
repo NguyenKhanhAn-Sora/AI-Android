@@ -1,17 +1,32 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:permission_handler/permission_handler.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:provider/provider.dart';
-import 'dart:io' show Platform;
 import 'package:flutter/services.dart';
 import 'package:lumi_companion/screens/chat_screen.dart';
 import 'package:lumi_companion/screens/setup_screen.dart';
 import 'package:lumi_companion/screens/floating_overlay_screen.dart';
+import 'package:lumi_companion/screens/emotion_showcase_screen.dart';
+import 'package:lumi_companion/screens/system_awareness_screen.dart';
+import 'package:lumi_companion/screens/overlay_chat_screen.dart';
 import 'package:lumi_companion/services/lumi_state_manager.dart';
 import 'package:lumi_companion/services/preferences_service.dart';
+import 'package:lumi_companion/services/voice_conversation.dart';
 
 void main() {
   runApp(const MyApp());
+}
+
+@pragma('vm:entry-point')
+void overlayChatMain() {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const OverlayChatApp());
+}
+
+@pragma('vm:entry-point')
+void overlayVoiceMain() {
+  WidgetsFlutterBinding.ensureInitialized();
+  startVoiceConversation();
 }
 
 class MyApp extends StatelessWidget {
@@ -19,17 +34,15 @@ class MyApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Lumi Companion',
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.purple),
-        useMaterial3: true,
-      ),
-      home: MultiProvider(
-        providers: [
-          ChangeNotifierProvider(create: (_) => LumiStateManager()),
-        ],
-        child: const HomePage(),
+    return ChangeNotifierProvider(
+      create: (_) => LumiStateManager(),
+      child: MaterialApp(
+        title: 'Lumi Companion',
+        theme: ThemeData(
+          colorScheme: ColorScheme.fromSeed(seedColor: Colors.purple),
+          useMaterial3: true,
+        ),
+        home: const HomePage(),
       ),
     );
   }
@@ -42,9 +55,13 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
+class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   static const platform = MethodChannel('com.example.lumi_companion/overlay');
-  bool _isOverlayActive = false;
+  bool? _isOverlayActive;
+  bool _isOverlayBusy = false;
+  String? _overlayError;
+  bool get _isAndroid =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
   String? _apiKey;
   bool _isLoadingApiKey = true;
   bool _isSetupComplete = false;
@@ -52,8 +69,72 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
-    _requestPermissions();
+    WidgetsBinding.instance.addObserver(this);
+    if (_isAndroid) {
+      platform.setMethodCallHandler(_handleOverlayEvent);
+      _syncOverlayState();
+    }
     _loadData();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _isAndroid && !_isOverlayBusy) {
+      _syncOverlayState();
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    if (_isAndroid) platform.setMethodCallHandler(null);
+    super.dispose();
+  }
+
+  Future<void> _handleOverlayEvent(MethodCall call) async {
+    if (call.method == 'overlayStateChanged' &&
+        call.arguments is bool &&
+        mounted) {
+      setState(() {
+        _isOverlayActive = call.arguments as bool;
+        _overlayError = null;
+      });
+    }
+  }
+
+  Future<void> _syncOverlayState() async {
+    if (!_isAndroid || _isOverlayBusy) return;
+    setState(() => _isOverlayBusy = true);
+    try {
+      final active = await platform.invokeMethod<bool>('isOverlayActive');
+      if (active == null) throw StateError('Không nhận được trạng thái Lumi.');
+      if (!mounted) return;
+      setState(() {
+        _isOverlayActive = active;
+        _overlayError = null;
+      });
+    } on PlatformException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _isOverlayActive = null;
+        _overlayError =
+            'Không kiểm tra được Lumi: ${error.message ?? error.code}';
+      });
+    } on MissingPluginException {
+      if (!mounted) return;
+      setState(() {
+        _isOverlayActive = null;
+        _overlayError = 'Không tìm thấy chức năng hiển thị Lumi trên Android.';
+      });
+    } on StateError catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _isOverlayActive = null;
+        _overlayError = error.message;
+      });
+    } finally {
+      if (mounted) setState(() => _isOverlayBusy = false);
+    }
   }
 
   Future<void> _loadData() async {
@@ -74,53 +155,64 @@ class _HomePageState extends State<HomePage> {
     try {
       await PreferencesService.saveApiKey(key);
       setState(() => _apiKey = key);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('API Key lưu thành công!')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('API Key lưu thành công!')));
     } catch (e) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Lỗi lưu API Key: $e')),
-      );
-    }
-  }
-
-  Future<void> _requestPermissions() async {
-    if (Platform.isAndroid) {
-      final status = await Permission.systemAlertWindow.request();
-      setState(() {
-        _isOverlayActive = status.isGranted;
-      });
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Lỗi lưu API Key: $e')));
     }
   }
 
   Future<void> _toggleOverlay() async {
-    if (!mounted) return;
+    if (!mounted || !_isAndroid || _isOverlayBusy) return;
+    if (_isOverlayActive == null) {
+      await _syncOverlayState();
+      return;
+    }
+    setState(() => _isOverlayBusy = true);
     try {
-      if (_isOverlayActive) {
+      if (_isOverlayActive == true) {
         await platform.invokeMethod('stopOverlay');
+        if (mounted) setState(() => _isOverlayActive = false);
       } else {
+        var permission = await Permission.systemAlertWindow.status;
+        if (!permission.isGranted) {
+          permission = await Permission.systemAlertWindow.request();
+        }
+        if (!permission.isGranted) {
+          if (mounted) {
+            setState(() {
+              _overlayError =
+                  'Hãy cho phép Lumi hiển thị trên ứng dụng khác, rồi thử lại.';
+            });
+          }
+          return;
+        }
         await platform.invokeMethod('startOverlay');
+        if (mounted) setState(() => _isOverlayActive = true);
       }
+      if (mounted) setState(() => _overlayError = null);
+    } on PlatformException catch (error) {
       if (mounted) {
-        setState(() {
-          _isOverlayActive = !_isOverlayActive;
-        });
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e')),
+        setState(
+          () => _overlayError =
+              'Không thể bật hoặc ẩn Lumi: '
+              '${error.message ?? error.code}',
         );
       }
+    } on MissingPluginException {
+      if (mounted)
+        setState(() => _overlayError = 'Không tìm thấy chức năng Lumi.');
+    } finally {
+      if (mounted) setState(() => _isOverlayBusy = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     if (_isLoadingApiKey) {
-      return const Scaffold(
-        body: Center(child: CircularProgressIndicator()),
-      );
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
 
     // Nếu chưa setup, hiển thị SetupScreen
@@ -153,7 +245,15 @@ class _HomePageState extends State<HomePage> {
               ),
               const SizedBox(height: 20),
               Text(
-                _isOverlayActive ? 'Lumi đang theo dõi! 👀' : 'Lumi đang ngủ 💤',
+                !_isAndroid
+                    ? 'Lumi nổi chỉ hỗ trợ Android'
+                    : _overlayError ??
+                          (_isOverlayActive == null
+                              ? 'Đang kiểm tra Lumi...'
+                              : _isOverlayActive!
+                              ? 'Lumi đang nổi trên màn hình 👀'
+                              : 'Lumi chưa hiển thị trên màn hình 💤'),
+                textAlign: TextAlign.center,
                 style: const TextStyle(
                   fontSize: 18,
                   fontWeight: FontWeight.w500,
@@ -188,15 +288,15 @@ class _HomePageState extends State<HomePage> {
                         onPressed: _apiKey == null
                             ? _showApiKeyDialog
                             : () => Navigator.push(
-                                  context,
-                                  MaterialPageRoute(
-                                    builder: (context) =>
-                                        FloatingOverlayScreen(apiKey: _apiKey!),
-                                  ),
+                                context,
+                                MaterialPageRoute(
+                                  builder: (context) =>
+                                      FloatingOverlayScreen(apiKey: _apiKey!),
                                 ),
+                              ),
                         icon: const Icon(Icons.open_in_new),
                         label: const Text(
-                          'Floating',
+                          'Trong app',
                           style: TextStyle(fontSize: 16),
                         ),
                         style: ElevatedButton.styleFrom(
@@ -212,12 +312,20 @@ class _HomePageState extends State<HomePage> {
                   ),
                   const SizedBox(height: 15),
                   ElevatedButton.icon(
-                    onPressed: _toggleOverlay,
-                    icon: Icon(_isOverlayActive
-                        ? Icons.visibility_off
-                        : Icons.visibility),
+                    onPressed: _isAndroid && !_isOverlayBusy
+                        ? _toggleOverlay
+                        : null,
+                    icon: Icon(
+                      _isOverlayActive == true
+                          ? Icons.visibility_off
+                          : Icons.visibility,
+                    ),
                     label: Text(
-                      _isOverlayActive ? 'Ẩn Lumi' : 'Hiển thị Lumi (Android)',
+                      _isOverlayActive == null
+                          ? 'Kiểm tra lại Lumi'
+                          : _isOverlayActive!
+                          ? 'Ẩn Lumi'
+                          : 'Hiển thị Lumi (Android)',
                       style: const TextStyle(fontSize: 16),
                     ),
                     style: ElevatedButton.styleFrom(
@@ -226,6 +334,50 @@ class _HomePageState extends State<HomePage> {
                         vertical: 15,
                       ),
                       backgroundColor: Colors.purple,
+                      foregroundColor: Colors.white,
+                    ),
+                  ),
+                  const SizedBox(width: 15),
+                  ElevatedButton.icon(
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => const EmotionShowcaseScreen(),
+                      ),
+                    ),
+                    icon: const Icon(Icons.emoji_emotions),
+                    label: const Text(
+                      'Emotions',
+                      style: TextStyle(fontSize: 16),
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 30,
+                        vertical: 15,
+                      ),
+                      backgroundColor: Colors.orange,
+                      foregroundColor: Colors.white,
+                    ),
+                  ),
+                  const SizedBox(height: 15),
+                  ElevatedButton.icon(
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => const SystemAwarenessScreen(),
+                      ),
+                    ),
+                    icon: const Icon(Icons.battery_alert),
+                    label: const Text(
+                      'Thông tin thiết bị',
+                      style: TextStyle(fontSize: 16),
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 30,
+                        vertical: 15,
+                      ),
+                      backgroundColor: Colors.teal,
                       foregroundColor: Colors.white,
                     ),
                   ),
@@ -244,7 +396,7 @@ class _HomePageState extends State<HomePage> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      'Version 1.0 - Living Character',
+                      'Version 1.0-1.4 - Living Character + Emotions + System Awareness',
                       style: TextStyle(fontWeight: FontWeight.bold),
                     ),
                     const SizedBox(height: 8),
@@ -253,7 +405,10 @@ class _HomePageState extends State<HomePage> {
                       '✓ Draggable window\n'
                       '✓ AI Chat với Gemini\n'
                       '✓ Giọng nói tiếng Việt\n'
-                      '→ Coming in V1.1: Animations & dragging!',
+                      '✓ Emotion detection & animations\n'
+                      '✓ 8 cảm xúc khác nhau\n'
+                      '• Theo dõi pin và thời gian trong màn hình chat\n'
+                      '• Cần kiểm tra trên điện thoại',
                       style: TextStyle(fontSize: 13, color: Colors.grey[700]),
                     ),
                   ],
@@ -287,8 +442,10 @@ class _HomePageState extends State<HomePage> {
                           icon: const Icon(Icons.edit, size: 18),
                           onPressed: _showApiKeyDialog,
                           padding: EdgeInsets.zero,
-                          constraints:
-                              const BoxConstraints(minWidth: 24, minHeight: 24),
+                          constraints: const BoxConstraints(
+                            minWidth: 24,
+                            minHeight: 24,
+                          ),
                         ),
                       ],
                     ),
@@ -325,7 +482,7 @@ class _HomePageState extends State<HomePage> {
                 ),
               ),
               obscureText: true,
-              maxLines: 3,
+              maxLines: 1,
             ),
           ],
         ),
@@ -357,9 +514,7 @@ class _HomePageState extends State<HomePage> {
     }
     Navigator.push(
       context,
-      MaterialPageRoute(
-        builder: (context) => ChatScreen(apiKey: _apiKey!),
-      ),
+      MaterialPageRoute(builder: (context) => ChatScreen(apiKey: _apiKey!)),
     );
   }
 }

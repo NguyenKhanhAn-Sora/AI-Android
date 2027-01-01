@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/lumi_state_manager.dart';
 import '../services/animation_service.dart';
+import '../models/lumi_emotion.dart';
 
 class LumiCharacter extends StatefulWidget {
   final String imagePath;
@@ -68,7 +69,10 @@ class _LumiCharacterState extends State<LumiCharacter>
                       width: 80,
                       height: 80,
                       decoration: BoxDecoration(
-                        color: lumiState.currentEmotion.getColor(),
+                        color: EmotionState(
+                          emotion: lumiState.currentEmotion,
+                          message: '',
+                        ).getEmotionColor(),
                         shape: BoxShape.circle,
                       ),
                       child: Center(

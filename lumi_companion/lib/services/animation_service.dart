@@ -1,45 +1,8 @@
 import 'package:flutter/animation.dart';
 import 'package:flutter/material.dart';
-
-enum LumiEmotion { happy, sad, surprised, neutral, angry }
+import '../models/lumi_emotion.dart';
 
 enum AnimationType { idle, tap, speak, emotion }
-
-extension EmotionColor on LumiEmotion {
-  Color getColor() {
-    switch (this) {
-      case LumiEmotion.happy:
-        return const Color(0xFFFFD700); // Gold
-      case LumiEmotion.sad:
-        return const Color(0xFF87CEEB); // Sky blue
-      case LumiEmotion.surprised:
-        return const Color(0xFFFF69B4); // Hot pink
-      case LumiEmotion.angry:
-        return const Color(0xFFFF6347); // Tomato
-      case LumiEmotion.neutral:
-        return const Color(0xFFD3D3D3); // Light gray
-    }
-  }
-
-  String getEmoji() {
-    switch (this) {
-      case LumiEmotion.happy:
-        return '😊';
-      case LumiEmotion.sad:
-        return '😢';
-      case LumiEmotion.surprised:
-        return '😮';
-      case LumiEmotion.angry:
-        return '😠';
-      case LumiEmotion.neutral:
-        return '😐';
-    }
-  }
-
-  String getEmotionEmoji() {
-    return getEmoji();
-  }
-}
 
 class AnimationService {
   late AnimationController _idleController;
@@ -151,6 +114,12 @@ class EmotionState {
         return const Color(0xFFFF69B4); // Hot pink
       case LumiEmotion.angry:
         return const Color(0xFFFF6347); // Tomato
+      case LumiEmotion.thinking:
+        return const Color(0xFF9370DB); // Purple
+      case LumiEmotion.excited:
+        return const Color(0xFFFF1493); // Deep pink
+      case LumiEmotion.confused:
+        return const Color(0xFF4B0082); // Indigo
       case LumiEmotion.neutral:
         return const Color(0xFFD3D3D3); // Light gray
     }
@@ -158,18 +127,7 @@ class EmotionState {
 
   // Get emotion emoji
   String getEmotionEmoji() {
-    switch (emotion) {
-      case LumiEmotion.happy:
-        return '😊';
-      case LumiEmotion.sad:
-        return '😢';
-      case LumiEmotion.surprised:
-        return '😮';
-      case LumiEmotion.angry:
-        return '😠';
-      case LumiEmotion.neutral:
-        return '😐';
-    }
+    return emotion.getEmoji();
   }
 }
 
@@ -190,3 +148,4 @@ extension ColorFromString on Color {
     }
   }
 }
+

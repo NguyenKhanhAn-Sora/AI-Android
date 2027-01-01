@@ -57,7 +57,11 @@ class DatabaseService {
     ''');
   }
 
-  Future<void> _upgradeTables(Database db, int oldVersion, int newVersion) async {
+  Future<void> _upgradeTables(
+    Database db,
+    int oldVersion,
+    int newVersion,
+  ) async {
     if (oldVersion < 1) {
       await _createTables(db, newVersion);
     }
@@ -73,20 +77,16 @@ class DatabaseService {
     required String userHobbies,
   }) async {
     final db = await database;
-    await db.insert(
-      'user_profile',
-      {
-        'userName': userName,
-        'lumiNickname': lumiNickname,
-        'pronouns': pronouns,
-        'lumiPersonality': lumiPersonality,
-        'userHobbies': userHobbies,
-        'isSetupComplete': 1,
-        'createdAt': DateTime.now().toIso8601String(),
-        'updatedAt': DateTime.now().toIso8601String(),
-      },
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    await db.insert('user_profile', {
+      'userName': userName,
+      'lumiNickname': lumiNickname,
+      'pronouns': pronouns,
+      'lumiPersonality': lumiPersonality,
+      'userHobbies': userHobbies,
+      'isSetupComplete': 1,
+      'createdAt': DateTime.now().toIso8601String(),
+      'updatedAt': DateTime.now().toIso8601String(),
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   Future<Map<String, dynamic>?> getUserProfile() async {
@@ -104,19 +104,36 @@ class DatabaseService {
     required String userHobbies,
   }) async {
     final db = await database;
-    await db.update(
-      'user_profile',
-      {
+    await db.transaction((transaction) async {
+      final existing = await transaction.query(
+        'user_profile',
+        columns: ['id'],
+        limit: 1,
+      );
+      final now = DateTime.now().toIso8601String();
+      final values = {
         'userName': userName,
         'lumiNickname': lumiNickname,
         'pronouns': pronouns,
         'lumiPersonality': lumiPersonality,
         'userHobbies': userHobbies,
-        'updatedAt': DateTime.now().toIso8601String(),
-      },
-      where: 'id = ?',
-      whereArgs: [1],
-    );
+        'isSetupComplete': 1,
+        'updatedAt': now,
+      };
+      if (existing.isEmpty) {
+        await transaction.insert('user_profile', {...values, 'createdAt': now});
+      } else {
+        final updated = await transaction.update(
+          'user_profile',
+          values,
+          where: 'id = ?',
+          whereArgs: [existing.first['id']],
+        );
+        if (updated != 1) {
+          throw StateError('Không thể cập nhật hồ sơ cá nhân.');
+        }
+      }
+    });
   }
 
   // ========== CHAT HISTORY OPERATIONS ==========
@@ -127,15 +144,12 @@ class DatabaseService {
     required String emotion,
   }) async {
     final db = await database;
-    await db.insert(
-      'chat_history',
-      {
-        'userMessage': userMessage,
-        'aiResponse': aiResponse,
-        'emotion': emotion,
-        'timestamp': DateTime.now().toIso8601String(),
-      },
-    );
+    await db.insert('chat_history', {
+      'userMessage': userMessage,
+      'aiResponse': aiResponse,
+      'emotion': emotion,
+      'timestamp': DateTime.now().toIso8601String(),
+    });
   }
 
   Future<List<Map<String, dynamic>>> getChatHistory({int limit = 50}) async {
@@ -169,7 +183,9 @@ class DatabaseService {
 
   Future<int> getChatHistoryCount() async {
     final db = await database;
-    final result = await db.rawQuery('SELECT COUNT(*) as count FROM chat_history');
+    final result = await db.rawQuery(
+      'SELECT COUNT(*) as count FROM chat_history',
+    );
     return Sqflite.firstIntValue(result) ?? 0;
   }
 

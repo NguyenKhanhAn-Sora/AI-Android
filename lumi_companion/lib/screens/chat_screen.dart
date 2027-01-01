@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:lumi_companion/models/message_model.dart';
 import 'package:lumi_companion/services/gemini_service.dart';
 import 'package:lumi_companion/services/tts_service.dart';
@@ -6,13 +9,25 @@ import 'package:lumi_companion/services/animation_service.dart';
 import 'package:lumi_companion/services/preferences_service.dart';
 import 'package:lumi_companion/services/memory_service.dart';
 import 'package:lumi_companion/screens/memory_stats_screen.dart';
+import 'package:lumi_companion/screens/emotion_showcase_screen.dart';
+import 'package:lumi_companion/models/lumi_emotion.dart';
+import 'package:lumi_companion/services/battery_service.dart';
+import 'package:lumi_companion/services/system_event_listener.dart';
+import 'package:lumi_companion/services/time_awareness_service.dart';
+import 'package:battery_plus/battery_plus.dart';
 
 class ChatScreen extends StatefulWidget {
   final String apiKey;
+  final bool compact;
+  final VoidCallback? onMinimize;
+  final GeminiService? geminiService;
 
   const ChatScreen({
     super.key,
     required this.apiKey,
+    this.compact = false,
+    this.onMinimize,
+    this.geminiService,
   });
 
   @override
@@ -20,67 +35,180 @@ class ChatScreen extends StatefulWidget {
 }
 
 class _ChatScreenState extends State<ChatScreen>
-    with TickerProviderStateMixin {
+    with TickerProviderStateMixin, WidgetsBindingObserver {
+  static const _speechChannel = MethodChannel(
+    'com.example.lumi_companion/speech_input',
+  );
   late GeminiService _geminiService;
-  late TTSService _ttsService;
+  TTSService? _ttsService;
   late AnimationService _animationService;
   final List<Message> _messages = [];
   final TextEditingController _controller = TextEditingController();
   bool _isLoading = false;
+  bool _isInitializing = true;
+  String? _initializationError;
   bool _isSpeaking = false;
+  bool _isListening = false;
+  bool _speechConsentGiven = false;
   LumiEmotion _currentEmotion = LumiEmotion.neutral;
+  final BatteryService _batteryService = BatteryService();
+  final SystemEventListener _eventListener = SystemEventListener();
+  Timer? _systemTimer;
+  Future<void>? _systemRefresh;
+  int? _batteryLevel;
+  BatteryState _batteryState = BatteryState.unknown;
+  String? _systemError;
 
   @override
   void initState() {
     super.initState();
-    _geminiService = GeminiService(apiKey: widget.apiKey);
-    _ttsService = TTSService();
+    _geminiService =
+        widget.geminiService ?? GeminiService(apiKey: widget.apiKey);
     _animationService = AnimationService(vsync: this);
+    WidgetsBinding.instance.addObserver(this);
     _loadUserProfileAndMemory();
+    _startSystemMonitoring();
+  }
+
+  void _startSystemMonitoring() {
+    _systemTimer?.cancel();
+    _refreshSystemInfo();
+    _systemTimer = Timer.periodic(
+      const Duration(minutes: 1),
+      (_) => _refreshSystemInfo(),
+    );
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _startSystemMonitoring();
+    } else {
+      _systemTimer?.cancel();
+      _systemTimer = null;
+    }
+  }
+
+  Future<void> _refreshSystemInfo() {
+    if (_systemRefresh != null) return _systemRefresh!;
+    final refresh = _readSystemInfo();
+    _systemRefresh = refresh;
+    return refresh.whenComplete(() => _systemRefresh = null);
+  }
+
+  Future<void> _readSystemInfo() async {
+    try {
+      final level = await _batteryService.getBatteryLevel();
+      final state = await _batteryService.getBatteryState();
+      if (!mounted) return;
+      final events = _eventListener.checkSystemEvents(
+        batteryLevel: level,
+        batteryState: state,
+        now: DateTime.now(),
+      );
+      setState(() {
+        _batteryLevel = level;
+        _batteryState = state;
+        _systemError = null;
+        for (final event in events) {
+          if (event != SystemEvent.timeChanged) {
+            _messages.add(
+              Message(
+                content: _eventListener.getEventMessage(event),
+                type: MessageType.system,
+              ),
+            );
+          }
+        }
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _batteryLevel = null;
+        _batteryState = BatteryState.unknown;
+        _systemError = 'Không thể đọc thông tin pin: $error';
+      });
+    }
   }
 
   Future<void> _loadUserProfileAndMemory() async {
+    if (mounted) {
+      setState(() {
+        _isInitializing = true;
+        _initializationError = null;
+      });
+    }
     try {
       // Load user profile
       final profile = await PreferencesService.getUserProfile();
-      
+
       // Load memory từ chat history
       final userMemory = await MemoryService.buildUserContext();
-      
+      final history = await PreferencesService.getChatHistory();
+
       // Initialize Gemini với profile + memory
       await _geminiService.initializeChat(
         userProfile: profile,
         userMemory: userMemory,
+        recentHistory: history,
       );
-      
-      // Greeting message personalized
-      String greeting = 'Chào bạn! 💜 Mình là ${profile?.lumiNickname ?? 'Lumi'}. Cậu khỏe không?';
-      
-      // Nếu có history, thêm một dòng nhắc tới kỷ niệm
-      if ((userMemory['conversationCount'] as int) > 5) {
-        final conversationCount = userMemory['conversationCount'];
-        greeting += '\n(Cậu và mình đã trò chuyện $conversationCount lần rồi! 💜)';
+
+      if (!mounted) return;
+      final restored = <Message>[];
+      for (final row in history) {
+        final user = row['userMessage'];
+        final response = row['aiResponse'];
+        final date = row['timestamp'];
+        final timestamp = date is String ? DateTime.tryParse(date) : null;
+        if (user is String && response is String) {
+          restored.add(
+            Message(
+              content: user,
+              type: MessageType.user,
+              timestamp: timestamp,
+            ),
+          );
+          restored.add(
+            Message(
+              content: response,
+              type: MessageType.assistant,
+              timestamp: timestamp,
+            ),
+          );
+        }
       }
-      
-      _addMessage(greeting, MessageType.assistant);
+      if (restored.isEmpty) {
+        restored.add(
+          Message(
+            content:
+                'Chào bạn! 💜 Mình là ${profile?.lumiNickname ?? 'Lumi'}. Cậu khỏe không?',
+            type: MessageType.assistant,
+          ),
+        );
+      }
+      setState(() {
+        _messages.insertAll(0, restored);
+        _isInitializing = false;
+      });
       _setEmotion(LumiEmotion.happy);
     } catch (e) {
-      // Default greeting if error
-      _addMessage(
-        'Chào bạn! 💜 Mình là Lumi. Cậu khỏe không? Có gì mình có thể giúp cậu không?',
-        MessageType.assistant,
-      );
-      _setEmotion(LumiEmotion.happy);
+      if (!mounted) return;
+      setState(() {
+        _isInitializing = false;
+        _initializationError = 'Không thể tải hội thoại: $e';
+      });
     }
   }
 
   void _addMessage(String content, MessageType type) {
+    if (!mounted) return;
     setState(() {
       _messages.add(Message(content: content, type: type));
     });
   }
 
   void _setEmotion(LumiEmotion emotion) {
+    if (!mounted) return;
     setState(() {
       _currentEmotion = emotion;
     });
@@ -88,59 +216,166 @@ class _ChatScreenState extends State<ChatScreen>
   }
 
   Future<void> _sendMessage() async {
-    if (_controller.text.isEmpty) return;
+    if (_isLoading ||
+        _isInitializing ||
+        _isListening ||
+        _initializationError != null) {
+      return;
+    }
+    if (_controller.text.trim().isEmpty) return;
 
-    final userMessage = _controller.text;
+    final userMessage = _controller.text.trim();
     _controller.clear();
 
-    _addMessage(userMessage, MessageType.user);
-
-    setState(() => _isLoading = true);
+    final outgoing = Message(content: userMessage, type: MessageType.user);
+    setState(() {
+      _messages.add(outgoing);
+      _isLoading = true;
+    });
 
     try {
-      final response = await _geminiService.sendMessage(userMessage);
-      _addMessage(response, MessageType.assistant);
-
-      // Determine emotion based on response
-      LumiEmotion detectedEmotion = LumiEmotion.neutral;
-      if (response.contains('😊') || response.contains('vui')) {
-        detectedEmotion = LumiEmotion.happy;
-        _setEmotion(LumiEmotion.happy);
-      } else if (response.contains('😢') || response.contains('buồn')) {
-        detectedEmotion = LumiEmotion.sad;
-        _setEmotion(LumiEmotion.sad);
-      } else if (response.contains('😮') || response.contains('ngạc nhiên')) {
-        detectedEmotion = LumiEmotion.surprised;
-        _setEmotion(LumiEmotion.surprised);
-      } else if (response.contains('😠') || response.contains('giận')) {
-        detectedEmotion = LumiEmotion.angry;
-        _setEmotion(LumiEmotion.angry);
-      } else {
-        _setEmotion(LumiEmotion.neutral);
-      }
-
-      // Save to database
-      await PreferencesService.saveChatMessage(
-        userMessage: userMessage,
-        aiResponse: response,
-        emotion: detectedEmotion.name,
+      await _refreshSystemInfo();
+      if (!mounted) return;
+      final timeService = TimeAwarenessService();
+      final battery = _batteryLevel == null
+          ? 'không đọc được thông tin pin'
+          : 'pin $_batteryLevel%, ${_batteryService.getChargingStateText(_batteryState)}';
+      final response = await _geminiService.sendMessage(
+        userMessage,
+        systemContext:
+            '${timeService.getFormattedDate()}, '
+            '${timeService.getFormattedTime()}; $battery.',
       );
+      // Detect emotion from response
+      final detectedEmotion = EmotionDetector.detectFromText(response);
+      Object? saveError;
+      try {
+        await PreferencesService.saveChatMessage(
+          userMessage: userMessage,
+          aiResponse: response,
+          emotion: detectedEmotion.name,
+        );
+      } catch (error) {
+        saveError = error;
+      }
+      if (!mounted) return;
+      _addMessage(response, MessageType.assistant);
+      _setEmotion(detectedEmotion);
+      if (saveError != null) {
+        _addMessage(
+          'Không thể lưu lịch sử trò chuyện: $saveError',
+          MessageType.system,
+        );
+      }
 
       // Auto-speak response
       if (mounted && _isSpeaking) {
-        await _ttsService.speak(response);
+        try {
+          await _ttsService?.speak(
+            response,
+            shouldSpeak: () => mounted && _isSpeaking,
+          );
+        } catch (error) {
+          if (mounted) _showVoiceError('Không thể đọc câu trả lời: $error');
+        }
       }
     } catch (e) {
-      _addMessage('Lỗi: $e', MessageType.system);
+      if (!mounted) return;
+      _controller.text = userMessage;
+      setState(() => _messages.remove(outgoing));
+      _addMessage(
+        'Không thể gửi tin nhắn. Kiểm tra mạng, API key và hạn mức Gemini: $e',
+        MessageType.system,
+      );
+      _setEmotion(LumiEmotion.sad);
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
   }
 
+  void _showVoiceError(String message) {
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _toggleSpeaking() async {
+    final enabled = !_isSpeaking;
+    setState(() {
+      _isSpeaking = enabled;
+      if (enabled) _ttsService ??= TTSService();
+    });
+    if (!enabled) {
+      try {
+        await _ttsService?.stop();
+      } catch (error) {
+        if (mounted) _showVoiceError('Không thể dừng giọng nói: $error');
+      }
+    }
+  }
+
+  Future<void> _listen() async {
+    if (_isListening ||
+        _isLoading ||
+        _isInitializing ||
+        _initializationError != null) {
+      return;
+    }
+    setState(() => _isListening = true);
+    try {
+      if (!_speechConsentGiven) {
+        final accepted = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Nhập bằng giọng nói'),
+            content: const Text(
+              'Điện thoại sẽ mở dịch vụ nhận dạng giọng nói; âm thanh có thể '
+              'được dịch vụ đó xử lý trực tuyến. Cậu có thể sửa nội dung trước '
+              'khi tự gửi cho Gemini.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Hủy'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Tiếp tục'),
+              ),
+            ],
+          ),
+        );
+        if (!mounted || accepted != true) return;
+        _speechConsentGiven = true;
+      }
+      FocusManager.instance.primaryFocus?.unfocus();
+      final recognized = await _speechChannel.invokeMethod<String>('recognize');
+      if (!mounted || recognized == null || recognized.trim().isEmpty) return;
+      final existing = _controller.text;
+      final separator = existing.isEmpty || RegExp(r'\s$').hasMatch(existing)
+          ? ''
+          : ' ';
+      final text = '$existing$separator${recognized.trim()}';
+      _controller.value = TextEditingValue(
+        text: text,
+        selection: TextSelection.collapsed(offset: text.length),
+      );
+    } on PlatformException catch (error) {
+      if (mounted) {
+        _showVoiceError(error.message ?? 'Không thể nhận giọng nói.');
+      }
+    } on MissingPluginException {
+      if (mounted) _showVoiceError('Chức năng giọng nói chỉ hỗ trợ Android.');
+    } finally {
+      if (mounted) setState(() => _isListening = false);
+    }
+  }
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _systemTimer?.cancel();
     _controller.dispose();
-    _ttsService.stop();
+    _ttsService?.stop();
     _animationService.dispose();
     super.dispose();
   }
@@ -149,9 +384,12 @@ class _ChatScreenState extends State<ChatScreen>
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
+        automaticallyImplyLeading: !widget.compact,
         title: Row(
           children: [
-            Text('💜 Chat với Lumi'),
+            Flexible(
+              child: Text('💜 Chat với Lumi', overflow: TextOverflow.ellipsis),
+            ),
             const SizedBox(width: 8),
             ScaleTransition(
               scale: _animationService.emotionAnimation,
@@ -166,28 +404,85 @@ class _ChatScreenState extends State<ChatScreen>
         actions: [
           IconButton(
             icon: Icon(_isSpeaking ? Icons.volume_up : Icons.volume_off),
-            onPressed: () => setState(() => _isSpeaking = !_isSpeaking),
+            onPressed: _toggleSpeaking,
             tooltip: _isSpeaking ? 'Tắt giọng nói' : 'Bật giọng nói',
           ),
-          IconButton(
-            icon: const Icon(Icons.favorite),
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (context) => const MemoryStatsScreen(),
-                ),
-              );
-            },
-            tooltip: 'Xem kỷ niệm',
-          ),
+          if (!widget.compact)
+            IconButton(
+              icon: const Icon(Icons.emoji_emotions),
+              onPressed: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => const EmotionShowcaseScreen(),
+                  ),
+                );
+              },
+              tooltip: 'Xem cảm xúc',
+            ),
+          if (!widget.compact)
+            IconButton(
+              icon: const Icon(Icons.favorite),
+              onPressed: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => const MemoryStatsScreen(),
+                  ),
+                );
+              },
+              tooltip: 'Xem kỷ niệm',
+            ),
+          if (widget.compact)
+            IconButton(
+              icon: const Icon(Icons.close),
+              onPressed: widget.onMinimize,
+              tooltip: 'Thu nhỏ',
+            ),
         ],
       ),
       body: Column(
         children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Text(
+              _systemError ??
+                  (_batteryLevel == null
+                      ? 'Đang đọc thông tin pin...'
+                      : 'Pin $_batteryLevel% · ${_batteryService.getChargingStateText(_batteryState)}'),
+              style: TextStyle(
+                color: _systemError == null ? Colors.grey[700] : Colors.red,
+              ),
+            ),
+          ),
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 16),
+            child: Text(
+              'Tin nhắn, hồ sơ, một phần lịch sử và giờ/pin được gửi tới Gemini.',
+              style: TextStyle(fontSize: 12),
+            ),
+          ),
           // Messages list with idle animation
           Expanded(
-            child: _messages.isEmpty
+            child: _isInitializing
+                ? const Center(child: CircularProgressIndicator())
+                : _initializationError != null
+                ? Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          _initializationError!,
+                          textAlign: TextAlign.center,
+                        ),
+                        TextButton(
+                          onPressed: _loadUserProfileAndMemory,
+                          child: const Text('Thử lại'),
+                        ),
+                      ],
+                    ),
+                  )
+                : _messages.isEmpty
                 ? Center(
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
@@ -226,13 +521,19 @@ class _ChatScreenState extends State<ChatScreen>
                     },
                   ),
           ),
+          if (_isLoading)
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text('Lumi đang trả lời...'),
+              ),
+            ),
           // Input area
           Container(
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
-              border: Border(
-                top: BorderSide(color: Colors.grey[300]!),
-              ),
+              border: Border(top: BorderSide(color: Colors.grey[300]!)),
             ),
             child: Row(
               children: [
@@ -252,15 +553,39 @@ class _ChatScreenState extends State<ChatScreen>
                       fillColor: Colors.grey[100],
                     ),
                     onSubmitted: (_) => _sendMessage(),
-                    enabled: !_isLoading,
+                    enabled:
+                        !_isLoading &&
+                        !_isInitializing &&
+                        _initializationError == null,
                   ),
                 ),
-                const SizedBox(width: 12),
+                IconButton(
+                  tooltip: 'Nhập bằng giọng nói',
+                  onPressed:
+                      _isListening ||
+                          _isLoading ||
+                          _isInitializing ||
+                          _initializationError != null
+                      ? null
+                      : _listen,
+                  icon: _isListening
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.mic),
+                ),
                 ScaleTransition(
                   scale: _animationService.tapScale,
                   child: FloatingActionButton(
+                    tooltip: 'Gửi tin nhắn',
                     mini: true,
-                    onPressed: _isLoading
+                    onPressed:
+                        _isLoading ||
+                            _isInitializing ||
+                            _isListening ||
+                            _initializationError != null
                         ? null
                         : () {
                             _animationService.triggerTap();

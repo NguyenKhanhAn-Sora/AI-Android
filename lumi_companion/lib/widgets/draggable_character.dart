@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+
 import '../services/lumi_state_manager.dart';
 import '../services/draggable_position_service.dart';
+import '../models/lumi_emotion.dart';
 
 class DraggableCharacterWidget extends StatefulWidget {
   final String characterImagePath;
@@ -35,6 +37,7 @@ class _DraggableCharacterWidgetState extends State<DraggableCharacterWidget> {
 
   Future<void> _loadPosition() async {
     final position = await DraggablePositionService.getLastPosition();
+    if (!mounted) return;
     setState(() {
       _dx = position['dx'] ?? 300.0;
       _dy = position['dy'] ?? 500.0;
@@ -58,6 +61,27 @@ class _DraggableCharacterWidgetState extends State<DraggableCharacterWidget> {
     await DraggablePositionService.savePosition(dx: _dx, dy: _dy);
   }
 
+  Color _getEmotionColor(LumiEmotion emotion) {
+    switch (emotion) {
+      case LumiEmotion.happy:
+        return Colors.yellow[700]!;
+      case LumiEmotion.sad:
+        return Colors.blue[700]!;
+      case LumiEmotion.surprised:
+        return Colors.orange[700]!;
+      case LumiEmotion.angry:
+        return Colors.red[700]!;
+      case LumiEmotion.thinking:
+        return Colors.purple[700]!;
+      case LumiEmotion.excited:
+        return Colors.pink[700]!;
+      case LumiEmotion.confused:
+        return Colors.indigo[700]!;
+      case LumiEmotion.neutral:
+        return Colors.grey[700]!;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Consumer<LumiStateManager>(
@@ -71,10 +95,7 @@ class _DraggableCharacterWidgetState extends State<DraggableCharacterWidget> {
               lumiState.playTapAnimation();
             },
             onPanUpdate: (details) {
-              _updatePosition(
-                _dx + details.delta.dx,
-                _dy + details.delta.dy,
-              );
+              _updatePosition(_dx + details.delta.dx, _dy + details.delta.dy);
             },
             onPanEnd: (_) {
               setState(() => _isDragging = false);
@@ -85,36 +106,72 @@ class _DraggableCharacterWidgetState extends State<DraggableCharacterWidget> {
               scale: lumiState.scaleX,
               child: Opacity(
                 opacity: lumiState.opacity,
-                child: Container(
-                  width: widget.characterSize,
-                  height: widget.characterSize,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: Colors.purple,
-                      width: _isDragging ? 3 : 2,
+                child: Column(
+                  children: [
+                    // Emoji hiển thị cảm xúc
+                    ScaleTransition(
+                      scale: Tween<double>(begin: 0.8, end: 1.3).animate(
+                        CurvedAnimation(
+                          parent: lumiState.emotionController,
+                          curve: Curves.elasticOut,
+                        ),
+                      ),
+                      child: Text(
+                        lumiState.currentEmotion.getEmoji(),
+                        style: const TextStyle(fontSize: 40),
+                      ),
                     ),
-                    boxShadow: _isDragging
-                        ? [
-                            BoxShadow(
-                              color: Colors.purple.withValues(alpha: 0.5),
-                              blurRadius: 20,
-                              spreadRadius: 2,
-                            ),
-                          ]
-                        : [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.2),
-                              blurRadius: 10,
-                            ),
-                          ],
-                  ),
-                  child: ClipOval(
-                    child: Image.asset(
-                      widget.characterImagePath,
-                      fit: BoxFit.cover,
+                    const SizedBox(height: 4),
+                    // Character image with emotion border
+                    Container(
+                      width: widget.characterSize,
+                      height: widget.characterSize,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: _getEmotionColor(lumiState.currentEmotion),
+                          width: _isDragging ? 4 : 2.5,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: _getEmotionColor(lumiState.currentEmotion)
+                                .withValues(alpha: _isDragging ? 0.6 : 0.3),
+                            blurRadius: _isDragging ? 25 : 15,
+                            spreadRadius: _isDragging ? 3 : 1,
+                          ),
+                        ],
+                      ),
+                      child: ClipOval(
+                        child: Image.asset(
+                          widget.characterImagePath,
+                          fit: BoxFit.cover,
+                        ),
+                      ),
                     ),
-                  ),
+                    // Emotion name
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: _getEmotionColor(lumiState.currentEmotion)
+                              .withValues(alpha: 0.8),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          lumiState.currentEmotion.getDescription(),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),

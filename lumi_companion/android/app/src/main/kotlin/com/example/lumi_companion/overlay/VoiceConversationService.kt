@@ -1,0 +1,382 @@
+package com.example.lumi_companion.overlay
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.util.Log
+import android.view.Gravity
+import android.view.WindowManager
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.core.app.NotificationCompat
+import com.example.lumi_companion.MainActivity
+import com.example.lumi_companion.R
+import io.flutter.FlutterInjector
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.embedding.engine.dart.DartExecutor
+import io.flutter.plugin.common.MethodChannel
+import java.util.Locale
+import java.util.UUID
+
+class VoiceConversationService : Service() {
+    companion object {
+        private const val TAG = "LumiVoice"
+        private const val CHANNEL_ID = "lumi_voice_conversation"
+        private const val NOTIFICATION_ID = 1002
+        private const val ACTION_STOP = "com.example.lumi_companion.STOP_VOICE"
+        var isRunning = false
+            private set
+        var onStartResult: ((String?) -> Unit)? = null
+    }
+
+    private val handler = Handler(Looper.getMainLooper())
+    private lateinit var windowManager: WindowManager
+    private var statusView: LinearLayout? = null
+    private var statusText: TextView? = null
+    private var engine: FlutterEngine? = null
+    private var channel: MethodChannel? = null
+    private var recognizer: SpeechRecognizer? = null
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var ttsFailed = false
+    private data class Speech(val id: String, val text: String, val result: MethodChannel.Result)
+    private var speech: Speech? = null
+    private var stopped = false
+    private val startupTimeout = Runnable { endWithMessage("Không thể khởi động đối thoại. Vui lòng thử lại.") }
+    private val listenTimeout = Runnable { endWithMessage("Lumi đã dừng nghe vì không có lời nói.") }
+    private val speakTimeout = Runnable {
+        tts?.stop()
+        finishSpeech(error = "Giọng đọc không phản hồi. Phiên đối thoại đã dừng.")
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (isRunning) {
+            onStartResult?.invoke(null)
+            onStartResult = null
+            return START_NOT_STICKY
+        }
+        try {
+            val notification = buildNotification("Đang chuẩn bị đối thoại")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            showStatus()
+            initializeTts()
+            startEngine()
+            isRunning = true
+            onStartResult?.invoke(null)
+        } catch (error: Exception) {
+            Log.e(TAG, "Không thể bắt đầu đối thoại", error)
+            val message = "Không thể bắt đầu đối thoại. Kiểm tra quyền micro và thử lại."
+            if (onStartResult != null) onStartResult?.invoke(message)
+            else Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            stopSelf()
+        } finally {
+            onStartResult = null
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun buildNotification(status: String): Notification {
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, "Đối thoại với Lumi", NotificationManager.IMPORTANCE_LOW),
+            )
+        }
+        val stop = PendingIntent.getService(
+            this, 2, Intent(this, VoiceConversationService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val open = PendingIntent.getActivity(
+            this, 2, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("Đối thoại với Lumi")
+            .setContentText(status)
+            .setContentIntent(open)
+            .setOngoing(true)
+            .addAction(0, "Dừng", stop)
+            .build()
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun showStatus() {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(4), dp(4), dp(4))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(0xEE4A286D.toInt())
+            }
+        }
+        val label = TextView(this).apply {
+            text = "Đang chuẩn bị..."
+            textSize = 14f
+            setTextColor(Color.WHITE)
+        }
+        val stop = TextView(this).apply {
+            text = "Dừng"
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            contentDescription = "Dừng đối thoại"
+            setOnClickListener { stopSelf() }
+        }
+        root.addView(label, LinearLayout.LayoutParams(0, dp(40), 1f))
+        root.addView(stop, LinearLayout.LayoutParams(dp(60), dp(40)))
+        val params = WindowManager.LayoutParams(
+            dp(270), WindowManager.LayoutParams.WRAP_CONTENT,
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = dp(16)
+            title = "Lumi Voice"
+        }
+        windowManager.addView(root, params)
+        statusView = root
+        statusText = label
+    }
+
+    private fun updateStatus(status: String) {
+        statusText?.text = status
+        (getSystemService(NOTIFICATION_SERVICE) as NotificationManager)
+            .notify(NOTIFICATION_ID, buildNotification(status))
+    }
+
+    private fun startEngine() {
+        val newEngine = FlutterEngine(applicationContext)
+        engine = newEngine
+        val voiceChannel = MethodChannel(newEngine.dartExecutor.binaryMessenger, "com.example.lumi_companion/voice_conversation")
+        channel = voiceChannel
+        voiceChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "ready" -> {
+                    handler.removeCallbacks(startupTimeout)
+                    result.success(null)
+                    voiceChannel.invokeMethod("start", null)
+                }
+                "listen" -> startListening(result)
+                "speak" -> {
+                    val text = call.arguments as? String
+                    if (text.isNullOrBlank()) result.error("VOICE_EMPTY", "Không có nội dung để đọc.", null)
+                    else startSpeaking(text, result)
+                }
+                "warning" -> {
+                    Toast.makeText(this, call.arguments as? String ?: "Không thể lưu hội thoại.", Toast.LENGTH_LONG).show()
+                    result.success(null)
+                }
+                "failed" -> {
+                    val message = call.arguments as? String ?: "Không thể tiếp tục đối thoại."
+                    result.success(null)
+                    endWithMessage(message)
+                }
+                else -> result.notImplemented()
+            }
+        }
+        val loader = FlutterInjector.instance().flutterLoader()
+        loader.startInitialization(applicationContext)
+        loader.ensureInitializationComplete(applicationContext, null)
+        newEngine.dartExecutor.executeDartEntrypoint(
+            DartExecutor.DartEntrypoint(loader.findAppBundlePath(), "overlayVoiceMain"),
+        )
+        handler.postDelayed(startupTimeout, 20000)
+    }
+
+    private fun startListening(result: MethodChannel.Result) {
+        if (recognizer != null || speech != null) {
+            result.error("VOICE_BUSY", "Lumi đang xử lý lượt trước.", null)
+            return
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            result.error("VOICE_UNAVAILABLE", "Không tìm thấy dịch vụ nhận dạng giọng nói.", null)
+            return
+        }
+        try {
+            val current = SpeechRecognizer.createSpeechRecognizer(this)
+            recognizer = current
+            current.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {}
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+                override fun onPartialResults(partialResults: Bundle?) {}
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+                override fun onError(error: Int) {
+                    if (recognizer !== current || stopped) return
+                    clearRecognizer()
+                    val message = when (error) {
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT, SpeechRecognizer.ERROR_NO_MATCH ->
+                            "Lumi đã dừng nghe vì không nhận được lời nói."
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Lumi không có quyền micro."
+                        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+                            "Nhận dạng giọng nói bị lỗi mạng."
+                        else -> "Không thể nhận dạng giọng nói (mã $error)."
+                    }
+                    endWithMessage(message)
+                }
+                override fun onResults(results: Bundle?) {
+                    if (recognizer !== current || stopped) return
+                    val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                    clearRecognizer()
+                    if (text.isNullOrBlank()) {
+                        endWithMessage("Lumi không nhận được lời nói.")
+                    } else {
+                        updateStatus("Lumi đang suy nghĩ...")
+                        channel?.invokeMethod("recognized", text)
+                    }
+                }
+            })
+            val speechIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "vi-VN")
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            }
+            updateStatus("Lumi đang nghe...")
+            current.startListening(speechIntent)
+            handler.postDelayed(listenTimeout, 20000)
+            result.success(null)
+        } catch (error: SecurityException) {
+            clearRecognizer()
+            result.error("VOICE_PERMISSION", "Không thể sử dụng micro. Kiểm tra quyền micro.", null)
+        } catch (error: IllegalStateException) {
+            clearRecognizer()
+            result.error("VOICE_LISTEN", "Không thể bắt đầu nghe. Vui lòng thử lại.", null)
+        }
+    }
+
+    private fun clearRecognizer() {
+        handler.removeCallbacks(listenTimeout)
+        val current = recognizer
+        recognizer = null
+        current?.destroy()
+    }
+
+    private fun initializeTts() {
+        tts = TextToSpeech(applicationContext) { status ->
+            handler.post {
+                if (stopped) return@post
+                val speaker = tts
+                if (status != TextToSpeech.SUCCESS || speaker == null ||
+                    speaker.setLanguage(Locale.forLanguageTag("vi-VN")) < 0
+                ) {
+                    ttsFailed = true
+                    finishSpeech(error = "Không có giọng đọc tiếng Việt trên điện thoại.")
+                    return@post
+                }
+                speaker.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String) {}
+                    override fun onDone(utteranceId: String) {
+                        handler.post { if (speech?.id == utteranceId) finishSpeech() }
+                    }
+                    @Deprecated("Deprecated in Android")
+                    override fun onError(utteranceId: String) {
+                        handler.post {
+                            if (speech?.id == utteranceId) finishSpeech(error = "Không thể phát giọng nói.")
+                        }
+                    }
+                    override fun onError(utteranceId: String, errorCode: Int) = onError(utteranceId)
+                })
+                ttsReady = true
+                speech?.let { playSpeech(it) }
+            }
+        }
+    }
+
+    private fun startSpeaking(text: String, result: MethodChannel.Result) {
+        if (speech != null || recognizer != null) {
+            result.error("VOICE_BUSY", "Lumi đang xử lý lượt trước.", null)
+            return
+        }
+        if (ttsFailed) {
+            result.error("VOICE_TTS", "Không có giọng đọc tiếng Việt trên điện thoại.", null)
+            return
+        }
+        val current = Speech(UUID.randomUUID().toString(), text, result)
+        speech = current
+        updateStatus("Lumi đang nói...")
+        handler.postDelayed(speakTimeout, 90000)
+        if (ttsReady) playSpeech(current)
+    }
+
+    private fun playSpeech(current: Speech) {
+        if (tts?.speak(current.text, TextToSpeech.QUEUE_FLUSH, null, current.id) != TextToSpeech.SUCCESS) {
+            finishSpeech(error = "Không thể phát giọng nói.")
+        }
+    }
+
+    private fun finishSpeech(error: String? = null) {
+        handler.removeCallbacks(speakTimeout)
+        val current = speech ?: return
+        speech = null
+        if (error == null) current.result.success(null)
+        else current.result.error("VOICE_TTS", error, null)
+    }
+
+    private fun endWithMessage(message: String) {
+        if (stopped) return
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        stopped = true
+        isRunning = false
+        handler.removeCallbacks(listenTimeout)
+        handler.removeCallbacks(speakTimeout)
+        handler.removeCallbacks(startupTimeout)
+        clearRecognizer()
+        tts?.stop()
+        tts?.shutdown()
+        tts = null
+        speech = null
+        channel?.invokeMethod("stopped", null)
+        channel?.setMethodCallHandler(null)
+        engine?.destroy()
+        channel = null
+        engine = null
+        statusView?.let { windowManager.removeView(it) }
+        statusView = null
+        statusText = null
+        super.onDestroy()
+    }
+}
