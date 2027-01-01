@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'dart:io' show Platform;
 import 'package:flutter/services.dart';
+import 'package:lumi_companion/screens/chat_screen.dart';
 
 void main() {
   runApp(const MyApp());
@@ -32,12 +34,42 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   static const platform = MethodChannel('com.example.lumi_companion/overlay');
+  static const storage = FlutterSecureStorage();
   bool _isOverlayActive = false;
+  String? _apiKey;
+  bool _isLoadingApiKey = true;
 
   @override
   void initState() {
     super.initState();
     _requestPermissions();
+    _loadApiKey();
+  }
+
+  Future<void> _loadApiKey() async {
+    try {
+      final key = await storage.read(key: 'gemini_api_key');
+      setState(() {
+        _apiKey = key;
+        _isLoadingApiKey = false;
+      });
+    } catch (e) {
+      setState(() => _isLoadingApiKey = false);
+    }
+  }
+
+  Future<void> _saveApiKey(String key) async {
+    try {
+      await storage.write(key: 'gemini_api_key', value: key);
+      setState(() => _apiKey = key);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('API Key lưu thành công!')),
+      );
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Lỗi lưu API Key: $e')),
+      );
+    }
   }
 
   Future<void> _requestPermissions() async {
@@ -73,74 +105,211 @@ class _HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) {
+    if (_isLoadingApiKey) {
+      return const Scaffold(
+        body: Center(child: CircularProgressIndicator()),
+      );
+    }
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Lumi Companion v1.0'),
         centerTitle: true,
       ),
-      body: Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            // Lumi Character Display
-            SizedBox(
-              width: 200,
-              height: 300,
-              child: Image.asset(
-                'assets/images/lumi_master.png',
-                fit: BoxFit.contain,
+      body: SingleChildScrollView(
+        child: Center(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const SizedBox(height: 20),
+              SizedBox(
+                width: 200,
+                height: 300,
+                child: Image.asset(
+                  'assets/images/lumi_master.png',
+                  fit: BoxFit.contain,
+                ),
               ),
-            ),
-            const SizedBox(height: 40),
-            Text(
-              _isOverlayActive ? 'Lumi is watching you! 👀' : 'Lumi is sleeping 💤',
-              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w500),
-            ),
-            const SizedBox(height: 40),
-            ElevatedButton.icon(
-              onPressed: _toggleOverlay,
-              icon: Icon(_isOverlayActive ? Icons.visibility_off : Icons.visibility),
-              label: Text(
-                _isOverlayActive ? 'Hide Lumi' : 'Show Lumi',
-                style: const TextStyle(fontSize: 16),
+              const SizedBox(height: 20),
+              Text(
+                _isOverlayActive ? 'Lumi đang theo dõi! 👀' : 'Lumi đang ngủ 💤',
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w500,
+                ),
               ),
-              style: ElevatedButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 30, vertical: 15),
-                backgroundColor: Colors.purple,
-                foregroundColor: Colors.white,
-              ),
-            ),
-            const SizedBox(height: 20),
-            Container(
-              padding: const EdgeInsets.all(16),
-              margin: const EdgeInsets.symmetric(horizontal: 20),
-              decoration: BoxDecoration(
-                color: Colors.purple[50],
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: Colors.purple[200]!),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+              const SizedBox(height: 30),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  const Text(
-                    'Version 1.0 - Living Character',
-                    style: TextStyle(fontWeight: FontWeight.bold),
+                  ElevatedButton.icon(
+                    onPressed: _toggleOverlay,
+                    icon: Icon(_isOverlayActive
+                        ? Icons.visibility_off
+                        : Icons.visibility),
+                    label: Text(
+                      _isOverlayActive ? 'Ẩn Lumi' : 'Hiển thị Lumi',
+                      style: const TextStyle(fontSize: 16),
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 30,
+                        vertical: 15,
+                      ),
+                      backgroundColor: Colors.purple,
+                      foregroundColor: Colors.white,
+                    ),
                   ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    '✓ Floating overlay character\n'
-                    '✓ Draggable window\n'
-                    '✓ Basic animations\n'
-                    '→ Coming in V2: AI chat & voice!',
-                    style: TextStyle(fontSize: 13),
+                  const SizedBox(width: 15),
+                  ElevatedButton.icon(
+                    onPressed: _apiKey == null
+                        ? _showApiKeyDialog
+                        : () => _navigateToChatScreen(),
+                    icon: const Icon(Icons.chat),
+                    label: Text(
+                      _apiKey == null ? 'Thêm API Key' : 'Chat',
+                      style: const TextStyle(fontSize: 16),
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 30,
+                        vertical: 15,
+                      ),
+                      backgroundColor: Colors.deepPurple,
+                      foregroundColor: Colors.white,
+                    ),
                   ),
                 ],
               ),
-            ),
-          ],
+              const SizedBox(height: 30),
+              Container(
+                padding: const EdgeInsets.all(16),
+                margin: const EdgeInsets.symmetric(horizontal: 20),
+                decoration: BoxDecoration(
+                  color: Colors.purple[50],
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.purple[200]!),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Version 1.0 - Living Character',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      '✓ Floating overlay character\n'
+                      '✓ Draggable window\n'
+                      '✓ AI Chat với Gemini\n'
+                      '✓ Giọng nói tiếng Việt\n'
+                      '→ Coming in V1.1: Animations & dragging!',
+                      style: TextStyle(fontSize: 13, color: Colors.grey[700]),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 20),
+              if (_apiKey != null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  child: Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.green[50],
+                      border: Border.all(color: Colors.green[300]!),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.check_circle, color: Colors.green),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            'API Key đã được lưu ✓',
+                            style: TextStyle(
+                              color: Colors.green[700],
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.edit, size: 18),
+                          onPressed: _showApiKeyDialog,
+                          padding: EdgeInsets.zero,
+                          constraints:
+                              const BoxConstraints(minWidth: 24, minHeight: 24),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              const SizedBox(height: 20),
+            ],
+          ),
         ),
       ),
     );
   }
-}
 
+  void _showApiKeyDialog() {
+    final controller = TextEditingController(text: _apiKey ?? '');
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Gemini API Key'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text(
+              'Nhập Gemini API Key của cậu:\n(Lấy từ https://aistudio.google.com/app/apikey)',
+              style: TextStyle(fontSize: 12),
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: controller,
+              decoration: InputDecoration(
+                hintText: 'Paste API key...',
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                ),
+              ),
+              obscureText: true,
+              maxLines: 3,
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Hủy'),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              if (controller.text.isNotEmpty) {
+                _saveApiKey(controller.text);
+                Navigator.pop(context);
+              }
+            },
+            child: const Text('Lưu'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _navigateToChatScreen() {
+    if (_apiKey == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Vui lòng thêm API Key trước!')),
+      );
+      return;
+    }
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => ChatScreen(apiKey: _apiKey!),
+      ),
+    );
+  }
+}
