@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:provider/provider.dart';
 import 'dart:io' show Platform;
 import 'package:flutter/services.dart';
 import 'package:lumi_companion/screens/chat_screen.dart';
+import 'package:lumi_companion/screens/setup_screen.dart';
+import 'package:lumi_companion/services/lumi_state_manager.dart';
+import 'package:lumi_companion/services/preferences_service.dart';
 
 void main() {
   runApp(const MyApp());
@@ -20,7 +24,12 @@ class MyApp extends StatelessWidget {
         colorScheme: ColorScheme.fromSeed(seedColor: Colors.purple),
         useMaterial3: true,
       ),
-      home: const HomePage(),
+      home: MultiProvider(
+        providers: [
+          ChangeNotifierProvider(create: (_) => LumiStateManager()),
+        ],
+        child: const HomePage(),
+      ),
     );
   }
 }
@@ -34,23 +43,25 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   static const platform = MethodChannel('com.example.lumi_companion/overlay');
-  static const storage = FlutterSecureStorage();
   bool _isOverlayActive = false;
   String? _apiKey;
   bool _isLoadingApiKey = true;
+  bool _isSetupComplete = false;
 
   @override
   void initState() {
     super.initState();
     _requestPermissions();
-    _loadApiKey();
+    _loadData();
   }
 
-  Future<void> _loadApiKey() async {
+  Future<void> _loadData() async {
     try {
-      final key = await storage.read(key: 'gemini_api_key');
+      final key = await PreferencesService.getApiKey();
+      final isSetup = await PreferencesService.isSetupComplete();
       setState(() {
         _apiKey = key;
+        _isSetupComplete = isSetup;
         _isLoadingApiKey = false;
       });
     } catch (e) {
@@ -60,7 +71,7 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _saveApiKey(String key) async {
     try {
-      await storage.write(key: 'gemini_api_key', value: key);
+      await PreferencesService.saveApiKey(key);
       setState(() => _apiKey = key);
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('API Key lưu thành công!')),
@@ -108,6 +119,15 @@ class _HomePageState extends State<HomePage> {
     if (_isLoadingApiKey) {
       return const Scaffold(
         body: Center(child: CircularProgressIndicator()),
+      );
+    }
+
+    // Nếu chưa setup, hiển thị SetupScreen
+    if (!_isSetupComplete) {
+      return SetupScreen(
+        onSetupComplete: () {
+          setState(() => _isSetupComplete = true);
+        },
       );
     }
 

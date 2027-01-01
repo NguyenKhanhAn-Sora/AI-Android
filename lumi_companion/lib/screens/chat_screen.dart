@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:lumi_companion/models/message_model.dart';
 import 'package:lumi_companion/services/gemini_service.dart';
 import 'package:lumi_companion/services/tts_service.dart';
+import 'package:lumi_companion/services/animation_service.dart';
+import 'package:lumi_companion/services/preferences_service.dart';
 
 class ChatScreen extends StatefulWidget {
   final String apiKey;
@@ -15,32 +17,56 @@ class ChatScreen extends StatefulWidget {
   State<ChatScreen> createState() => _ChatScreenState();
 }
 
-class _ChatScreenState extends State<ChatScreen> {
+class _ChatScreenState extends State<ChatScreen>
+    with TickerProviderStateMixin {
   late GeminiService _geminiService;
   late TTSService _ttsService;
+  late AnimationService _animationService;
   final List<Message> _messages = [];
   final TextEditingController _controller = TextEditingController();
   bool _isLoading = false;
   bool _isSpeaking = false;
+  LumiEmotion _currentEmotion = LumiEmotion.neutral;
 
   @override
   void initState() {
     super.initState();
     _geminiService = GeminiService(apiKey: widget.apiKey);
-    _geminiService.initializeChat();
     _ttsService = TTSService();
+    _animationService = AnimationService(vsync: this);
+    _loadUserProfile();
+  }
 
-    // Lumi's greeting
-    _addMessage(
-      'Chào bạn! 💜 Mình là Lumi. Cậu khỏe không? Có gì mình có thể giúp cậu không?',
-      MessageType.assistant,
-    );
+  Future<void> _loadUserProfile() async {
+    try {
+      final profile = await PreferencesService.getUserProfile();
+      _geminiService.initializeChat(userProfile: profile);
+      
+      // Greeting message personalized
+      String greeting = 'Chào bạn! 💜 Mình là ${profile?.lumiNickname ?? 'Lumi'}. Cậu khỏe không?';
+      _addMessage(greeting, MessageType.assistant);
+      _setEmotion(LumiEmotion.happy);
+    } catch (e) {
+      // Default greeting if error
+      _addMessage(
+        'Chào bạn! 💜 Mình là Lumi. Cậu khỏe không? Có gì mình có thể giúp cậu không?',
+        MessageType.assistant,
+      );
+      _setEmotion(LumiEmotion.happy);
+    }
   }
 
   void _addMessage(String content, MessageType type) {
     setState(() {
       _messages.add(Message(content: content, type: type));
     });
+  }
+
+  void _setEmotion(LumiEmotion emotion) {
+    setState(() {
+      _currentEmotion = emotion;
+    });
+    _animationService.triggerEmotion(emotion);
   }
 
   Future<void> _sendMessage() async {
@@ -57,6 +83,31 @@ class _ChatScreenState extends State<ChatScreen> {
       final response = await _geminiService.sendMessage(userMessage);
       _addMessage(response, MessageType.assistant);
 
+      // Determine emotion based on response
+      LumiEmotion detectedEmotion = LumiEmotion.neutral;
+      if (response.contains('😊') || response.contains('vui')) {
+        detectedEmotion = LumiEmotion.happy;
+        _setEmotion(LumiEmotion.happy);
+      } else if (response.contains('😢') || response.contains('buồn')) {
+        detectedEmotion = LumiEmotion.sad;
+        _setEmotion(LumiEmotion.sad);
+      } else if (response.contains('😮') || response.contains('ngạc nhiên')) {
+        detectedEmotion = LumiEmotion.surprised;
+        _setEmotion(LumiEmotion.surprised);
+      } else if (response.contains('😠') || response.contains('giận')) {
+        detectedEmotion = LumiEmotion.angry;
+        _setEmotion(LumiEmotion.angry);
+      } else {
+        _setEmotion(LumiEmotion.neutral);
+      }
+
+      // Save to database
+      await PreferencesService.saveChatMessage(
+        userMessage: userMessage,
+        aiResponse: response,
+        emotion: detectedEmotion.name,
+      );
+
       // Auto-speak response
       if (mounted && _isSpeaking) {
         await _ttsService.speak(response);
@@ -72,6 +123,7 @@ class _ChatScreenState extends State<ChatScreen> {
   void dispose() {
     _controller.dispose();
     _ttsService.stop();
+    _animationService.dispose();
     super.dispose();
   }
 
@@ -79,8 +131,20 @@ class _ChatScreenState extends State<ChatScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('💜 Chat với Lumi'),
-        centerTitle: true,
+        title: Row(
+          children: [
+            Text('💜 Chat với Lumi'),
+            const SizedBox(width: 8),
+            ScaleTransition(
+              scale: _animationService.emotionAnimation,
+              child: Text(
+                _currentEmotion.getEmotionEmoji(),
+                style: const TextStyle(fontSize: 20),
+              ),
+            ),
+          ],
+        ),
+        centerTitle: false,
         actions: [
           IconButton(
             icon: Icon(_isSpeaking ? Icons.volume_up : Icons.volume_off),
@@ -91,19 +155,35 @@ class _ChatScreenState extends State<ChatScreen> {
       ),
       body: Column(
         children: [
-          // Messages list
+          // Messages list with idle animation
           Expanded(
             child: _messages.isEmpty
                 ? Center(
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
+                        ScaleTransition(
+                          scale: _animationService.idleBreathing,
+                          child: Container(
+                            width: 80,
+                            height: 80,
+                            decoration: BoxDecoration(
+                              color: Colors.purple[200],
+                              shape: BoxShape.circle,
+                            ),
+                            child: Center(
+                              child: Text(
+                                _currentEmotion.getEmotionEmoji(),
+                                style: const TextStyle(fontSize: 40),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 16),
                         Text(
                           'Lumi đang chờ cậu... 💜',
                           style: Theme.of(context).textTheme.titleMedium,
                         ),
-                        const SizedBox(height: 16),
-                        const CircularProgressIndicator(),
                       ],
                     ),
                   )
@@ -146,11 +226,19 @@ class _ChatScreenState extends State<ChatScreen> {
                   ),
                 ),
                 const SizedBox(width: 12),
-                FloatingActionButton(
-                  mini: true,
-                  onPressed: _isLoading ? null : _sendMessage,
-                  backgroundColor: Colors.purple,
-                  child: const Icon(Icons.send),
+                ScaleTransition(
+                  scale: _animationService.tapScale,
+                  child: FloatingActionButton(
+                    mini: true,
+                    onPressed: _isLoading
+                        ? null
+                        : () {
+                            _animationService.triggerTap();
+                            _sendMessage();
+                          },
+                    backgroundColor: Colors.purple,
+                    child: const Icon(Icons.send),
+                  ),
                 ),
               ],
             ),
