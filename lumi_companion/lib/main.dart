@@ -82,21 +82,13 @@ class _HomePageState extends State<HomePage> {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Container(
-              width: 150,
-              height: 150,
-              decoration: BoxDecoration(
-                color: Colors.purple[300],
-                shape: BoxShape.circle,
-              ),
-              child: const Center(
-                child: Text(
-                  'Lumi 💜',
-                  style: TextStyle(
-                    fontSize: 48,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
+            // Lumi Character Display
+            SizedBox(
+              width: 200,
+              height: 300,
+              child: Image.asset(
+                'assets/images/lumi_master.png',
+                fit: BoxFit.contain,
               ),
             ),
             const SizedBox(height: 40),

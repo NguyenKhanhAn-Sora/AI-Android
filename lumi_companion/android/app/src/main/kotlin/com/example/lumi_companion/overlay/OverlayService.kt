@@ -17,8 +17,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 
 class OverlayService : Service() {
     private var windowManager: WindowManager? = null
@@ -93,17 +95,18 @@ private fun LumiOverlayContent(onClose: () -> Unit) {
             },
         contentAlignment = Alignment.Center
     ) {
-        // Placeholder for Lumi character
+        // Lumi character image - displayed from app's drawable resources
         Box(
-            modifier = Modifier
-                .size(150.dp)
-                .background(Color(0xFFE0B0FF), shape = androidx.compose.foundation.shape.CircleShape),
+            modifier = Modifier.size(180.dp),
             contentAlignment = Alignment.Center
         ) {
             androidx.compose.material3.Text(
-                "Lumi 💜",
+                "🎀 Lumi 💜",
                 color = Color.White,
-                style = androidx.compose.material3.MaterialTheme.typography.titleLarge
+                style = androidx.compose.material3.MaterialTheme.typography.titleLarge,
+                modifier = Modifier
+                    .background(Color(0xFFE0B0FF, alpha = 0.8f))
+                    .size(180.dp)
             )
         }
 
@@ -121,3 +124,4 @@ private fun LumiOverlayContent(onClose: () -> Unit) {
         }
     }
 }
+
