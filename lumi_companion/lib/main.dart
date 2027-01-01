@@ -6,6 +6,7 @@ import 'dart:io' show Platform;
 import 'package:flutter/services.dart';
 import 'package:lumi_companion/screens/chat_screen.dart';
 import 'package:lumi_companion/screens/setup_screen.dart';
+import 'package:lumi_companion/screens/floating_overlay_screen.dart';
 import 'package:lumi_companion/services/lumi_state_manager.dart';
 import 'package:lumi_companion/services/preferences_service.dart';
 
@@ -159,16 +160,64 @@ class _HomePageState extends State<HomePage> {
                 ),
               ),
               const SizedBox(height: 30),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
+              Column(
                 children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      ElevatedButton.icon(
+                        onPressed: _apiKey == null
+                            ? _showApiKeyDialog
+                            : () => _navigateToChatScreen(),
+                        icon: const Icon(Icons.chat),
+                        label: Text(
+                          _apiKey == null ? 'Thêm API Key' : 'Chat',
+                          style: const TextStyle(fontSize: 16),
+                        ),
+                        style: ElevatedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 30,
+                            vertical: 15,
+                          ),
+                          backgroundColor: Colors.deepPurple,
+                          foregroundColor: Colors.white,
+                        ),
+                      ),
+                      const SizedBox(width: 15),
+                      ElevatedButton.icon(
+                        onPressed: _apiKey == null
+                            ? _showApiKeyDialog
+                            : () => Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (context) =>
+                                        FloatingOverlayScreen(apiKey: _apiKey!),
+                                  ),
+                                ),
+                        icon: const Icon(Icons.open_in_new),
+                        label: const Text(
+                          'Floating',
+                          style: TextStyle(fontSize: 16),
+                        ),
+                        style: ElevatedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 30,
+                            vertical: 15,
+                          ),
+                          backgroundColor: Colors.pink,
+                          foregroundColor: Colors.white,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 15),
                   ElevatedButton.icon(
                     onPressed: _toggleOverlay,
                     icon: Icon(_isOverlayActive
                         ? Icons.visibility_off
                         : Icons.visibility),
                     label: Text(
-                      _isOverlayActive ? 'Ẩn Lumi' : 'Hiển thị Lumi',
+                      _isOverlayActive ? 'Ẩn Lumi' : 'Hiển thị Lumi (Android)',
                       style: const TextStyle(fontSize: 16),
                     ),
                     style: ElevatedButton.styleFrom(
@@ -177,25 +226,6 @@ class _HomePageState extends State<HomePage> {
                         vertical: 15,
                       ),
                       backgroundColor: Colors.purple,
-                      foregroundColor: Colors.white,
-                    ),
-                  ),
-                  const SizedBox(width: 15),
-                  ElevatedButton.icon(
-                    onPressed: _apiKey == null
-                        ? _showApiKeyDialog
-                        : () => _navigateToChatScreen(),
-                    icon: const Icon(Icons.chat),
-                    label: Text(
-                      _apiKey == null ? 'Thêm API Key' : 'Chat',
-                      style: const TextStyle(fontSize: 16),
-                    ),
-                    style: ElevatedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 30,
-                        vertical: 15,
-                      ),
-                      backgroundColor: Colors.deepPurple,
                       foregroundColor: Colors.white,
                     ),
                   ),

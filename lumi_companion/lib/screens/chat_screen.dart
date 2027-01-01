@@ -4,6 +4,8 @@ import 'package:lumi_companion/services/gemini_service.dart';
 import 'package:lumi_companion/services/tts_service.dart';
 import 'package:lumi_companion/services/animation_service.dart';
 import 'package:lumi_companion/services/preferences_service.dart';
+import 'package:lumi_companion/services/memory_service.dart';
+import 'package:lumi_companion/screens/memory_stats_screen.dart';
 
 class ChatScreen extends StatefulWidget {
   final String apiKey;
@@ -34,16 +36,32 @@ class _ChatScreenState extends State<ChatScreen>
     _geminiService = GeminiService(apiKey: widget.apiKey);
     _ttsService = TTSService();
     _animationService = AnimationService(vsync: this);
-    _loadUserProfile();
+    _loadUserProfileAndMemory();
   }
 
-  Future<void> _loadUserProfile() async {
+  Future<void> _loadUserProfileAndMemory() async {
     try {
+      // Load user profile
       final profile = await PreferencesService.getUserProfile();
-      _geminiService.initializeChat(userProfile: profile);
+      
+      // Load memory từ chat history
+      final userMemory = await MemoryService.buildUserContext();
+      
+      // Initialize Gemini với profile + memory
+      await _geminiService.initializeChat(
+        userProfile: profile,
+        userMemory: userMemory,
+      );
       
       // Greeting message personalized
       String greeting = 'Chào bạn! 💜 Mình là ${profile?.lumiNickname ?? 'Lumi'}. Cậu khỏe không?';
+      
+      // Nếu có history, thêm một dòng nhắc tới kỷ niệm
+      if ((userMemory['conversationCount'] as int) > 5) {
+        final conversationCount = userMemory['conversationCount'];
+        greeting += '\n(Cậu và mình đã trò chuyện $conversationCount lần rồi! 💜)';
+      }
+      
       _addMessage(greeting, MessageType.assistant);
       _setEmotion(LumiEmotion.happy);
     } catch (e) {
@@ -150,6 +168,18 @@ class _ChatScreenState extends State<ChatScreen>
             icon: Icon(_isSpeaking ? Icons.volume_up : Icons.volume_off),
             onPressed: () => setState(() => _isSpeaking = !_isSpeaking),
             tooltip: _isSpeaking ? 'Tắt giọng nói' : 'Bật giọng nói',
+          ),
+          IconButton(
+            icon: const Icon(Icons.favorite),
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const MemoryStatsScreen(),
+                ),
+              );
+            },
+            tooltip: 'Xem kỷ niệm',
           ),
         ],
       ),
