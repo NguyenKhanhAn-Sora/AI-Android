@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:lumi_companion/models/lumi_emotion.dart';
+import 'package:lumi_companion/models/animated_reply.dart';
 import 'package:lumi_companion/services/alarm_service.dart';
 import 'package:lumi_companion/services/gemini_service.dart';
 import 'package:lumi_companion/services/memory_service.dart';
@@ -15,6 +16,7 @@ class VoiceConversation {
     required this.channel,
     this.interpretAlarm,
     this.interpretReminder,
+    this.animationForReply,
     DateTime Function()? now,
   }) : now = now ?? DateTime.now;
 
@@ -24,6 +26,7 @@ class VoiceConversation {
   final MethodChannel channel;
   final Future<AlarmIntent> Function(String, DateTime)? interpretAlarm;
   final Future<ReminderIntent> Function(String, DateTime)? interpretReminder;
+  final AnimatedReply? Function()? animationForReply;
   final DateTime Function() now;
   bool _active = false;
   bool _processing = false;
@@ -134,6 +137,16 @@ class VoiceConversation {
               response =
                   'Mình không tìm thấy chức năng nhắc việc trên Android.';
             }
+          }
+        }
+        if (!_active) return;
+        if (alarmTurn == null && reminderTurn == null) {
+          final animation = animationForReply?.call();
+          if (animation != null) {
+            await channel.invokeMethod<void>('animation', {
+              'expression': animation.expression,
+              'motion': animation.motion,
+            });
           }
         }
         if (!_active) return;
@@ -369,6 +382,8 @@ class VoiceConversation {
     _reminderClarification = null;
     final message = error is PlatformException
         ? error.message ?? 'Không thể tiếp tục đối thoại.'
+        : error is FormatException
+        ? 'Lumi chưa thể xử lý câu trả lời. Cậu hãy thử lại nhé.'
         : 'Không thể tiếp tục đối thoại. Kiểm tra API key, mạng và hạn mức Gemini.';
     try {
       await channel.invokeMethod<void>('failed', message);
@@ -397,7 +412,7 @@ void startVoiceConversation() {
       final profile = await PreferencesService.getUserProfile();
       final memory = await MemoryService.buildUserContext();
       final history = await PreferencesService.getChatHistory();
-      final service = GeminiService(apiKey: key);
+      final service = GeminiService(apiKey: key, animatedResponses: true);
       await service.initializeChat(
         userProfile: profile,
         userMemory: memory,
@@ -408,6 +423,7 @@ void startVoiceConversation() {
       reminderInterpreter = ReminderInterpreter(key);
     },
     reply: (text) => gemini!.sendMessage(text),
+    animationForReply: () => gemini?.lastAnimatedReply,
     interpretAlarm: (text, now) => alarmInterpreter!.interpret(text, now),
     interpretReminder: (text, now) => reminderInterpreter!.interpret(text, now),
     save: (text, response) => PreferencesService.saveChatMessage(

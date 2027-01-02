@@ -1,0 +1,13 @@
+﻿Produce six separate PNG images, one per paragraph. Never combine into a sheet.
+
+Extract only the upper eyelashes of this character as one layer for an animation rig. Keep the exact canvas size, position and scale of the original picture. Do not re-center, enlarge, crop or restyle. For each eye, the dark upper lash line as one complete shape, from its inner end to the pointed plum wing at the outer corner, with the lashes that flick up from it. No eyelid crease, no iris, no white of the eye, no eyebrow, no skin, no hair. Output a PNG with a real transparent background.
+
+Extract only the whites of the two eyes of this character as one layer for an animation rig. Keep the exact canvas size, position and scale of the original picture. Do not re-center, enlarge, crop or restyle. For each eye, the complete white with its soft grey shading, one solid almond shape with no hole, also painted where the iris and the lashes cover it. No iris, no lashes, no skin, no hair. Output a PNG with a real transparent background.
+
+Extract only the two irises of this character as one layer for an animation rig. Keep the exact canvas size, position and scale of the original picture. Do not re-center, enlarge, crop or restyle. For each eye, the complete luminous violet starry iris with its pupil and highlights, one whole oval shape, including the top and the bottom that the eyelids hide. No white of the eye, no lashes, no skin, no hair. Output a PNG with a real transparent background.
+
+Extract only the lower eyelashes of this character as one layer for an animation rig. Keep the exact canvas size, position and scale of the original picture. Do not re-center, enlarge, crop or restyle. For each eye, only the thin lower lash line and the small lower lashes. No upper lashes, no iris, no white of the eye, no skin, no hair. Output a PNG with a real transparent background.
+
+Extract only the eyelid creases of this character as one layer for an animation rig. Keep the exact canvas size, position and scale of the original picture. Do not re-center, enlarge, crop or restyle. For each eye, only the fine warm curved crease above the upper lashes. No lashes, no eyebrow, no eye, no skin, no hair. Output a PNG with a real transparent background.
+
+Extract only the two eyebrows of this character as one layer for an animation rig. Keep the exact canvas size, position and scale of the original picture. Do not re-center, enlarge, crop or restyle. Each soft lavender-grey eyebrow as one complete unbroken stroke from its inner end to its tapered outer end, including the stretches the bangs cover. No hair, no lashes, no eyelid crease, no eye, no skin. Output a PNG with a real transparent background.

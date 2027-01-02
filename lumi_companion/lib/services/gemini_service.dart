@@ -1,5 +1,6 @@
 import 'package:google_generative_ai/google_generative_ai.dart';
 import 'package:lumi_companion/models/user_profile.dart';
+import 'package:lumi_companion/models/animated_reply.dart';
 
 import 'memory_service.dart';
 
@@ -7,10 +8,12 @@ class GeminiService {
   late GenerativeModel _model;
   late ChatSession _chat;
   final String apiKey;
+  final bool animatedResponses;
+  AnimatedReply? lastAnimatedReply;
   UserProfile? _userProfile;
   Map<String, dynamic>? _userMemory;
 
-  GeminiService({required this.apiKey});
+  GeminiService({required this.apiKey, this.animatedResponses = false});
 
   Future<void> initializeChat({
     UserProfile? userProfile,
@@ -25,6 +28,23 @@ class GeminiService {
       model: 'gemini-3.5-flash-lite',
       apiKey: apiKey,
       systemInstruction: Content.system(systemPrompt),
+      generationConfig: animatedResponses
+          ? GenerationConfig(
+              responseMimeType: 'application/json',
+              responseSchema: Schema.object(
+                properties: {
+                  'text': Schema.string(),
+                  'expression': Schema.enumString(
+                    enumValues: AnimatedReply.expressions,
+                  ),
+                  'motion': Schema.enumString(
+                    enumValues: AnimatedReply.motions,
+                  ),
+                },
+                requiredProperties: ['text', 'expression', 'motion'],
+              ),
+            )
+          : null,
     );
     final history = <Content>[];
     for (final row in recentHistory.skip(
@@ -76,6 +96,13 @@ class GeminiService {
         'Biểu lộ cảm xúc của mình thông qua các emoji như 😊, 😢, 😮, 😠 để giúp người dùng hiểu tâm trạng của bạn. '
         'Khi hợp lý, hãy nhắc tới những điều cậu nhớ về người dùng để chứng tỏ cậu thực sự quan tâm.';
 
+    if (animatedResponses) {
+      systemPrompt +=
+          ' Trả về JSON gồm text, expression và motion. text chỉ chứa lời nói tự nhiên. '
+          'Chọn expression phù hợp ngữ cảnh và thái độ của bạn; ví dụ nervous khi lo lắng cho người dùng. '
+          'Chọn motion phù hợp hoặc none; không cần hành động trong mọi lượt. '
+          'Không viết tên biểu cảm hay hành động trong text.';
+    }
     return systemPrompt;
   }
 
@@ -83,6 +110,7 @@ class GeminiService {
     String userMessage, {
     String? systemContext,
   }) async {
+    lastAnimatedReply = null;
     final response = await _chat.sendMessage(
       Content.text(
         systemContext == null
@@ -95,7 +123,10 @@ class GeminiService {
     if (text == null || text.trim().isEmpty) {
       throw StateError('Gemini không trả về nội dung. Hãy thử lại.');
     }
-    return text;
+    if (!animatedResponses) return text;
+    final reply = AnimatedReply.parse(text);
+    lastAnimatedReply = reply;
+    return reply.text;
   }
 
   Future<List<String>> generateMultipleTips() async {

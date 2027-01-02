@@ -72,6 +72,8 @@ class VoiceConversationService : Service() {
     private var ttsFailed = false
     private data class Speech(val id: String, val text: String, val result: MethodChannel.Result)
     private var speech: Speech? = null
+    private var pendingExpression: String? = null
+    private var pendingMotion: String? = null
     private var stopped = false
     private var wakeMode = false
     private var inConversation = false
@@ -343,6 +345,20 @@ class VoiceConversationService : Service() {
                     voiceChannel.invokeMethod("start", null)
                 }
                 "listen" -> startListening(result)
+                "animation" -> {
+                    val args = call.arguments as? Map<*, *>
+                    val expression = args?.get("expression") as? String
+                    val motion = args?.get("motion") as? String
+                    val expressions = setOf("none", "smile", "laugh", "wink", "angry", "sad", "surprised", "shy", "nervous", "relieved", "smug", "unimpressed")
+                    val motions = setOf("none", "Nod", "Shake", "Tilt", "Flinch", "Bounce", "Droop", "Wink", "Giggle", "Bow", "TurnAway")
+                    if (expression !in expressions || motion !in motions) {
+                        result.error("ANIMATION_INVALID", "Biểu cảm không hợp lệ.", null)
+                    } else {
+                        pendingExpression = if (expression == "none") "stop" else expression
+                        pendingMotion = if (motion == "none") null else motion
+                        result.success(null)
+                    }
+                }
                 "speak" -> {
                     val text = call.arguments as? String
                     if (text.isNullOrBlank()) result.error("VOICE_EMPTY", "Không có nội dung để đọc.", null)
@@ -519,6 +535,7 @@ class VoiceConversationService : Service() {
                         endWithMessage("Lumi không nhận được lời nói.")
                     } else {
                         updateStatus("Lumi đang suy nghĩ...")
+                        OverlayService.onAnimation?.invoke("loop", "Thinking")
                         if (wakeMode) OverlayService.onVoiceEvent?.invoke("user", text)
                         channel?.invokeMethod("recognized", text)
                     }
@@ -530,6 +547,8 @@ class VoiceConversationService : Service() {
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             }
             updateStatus("Lumi đang nghe...")
+            OverlayService.onAnimation?.invoke("expression", "stop")
+            OverlayService.onAnimation?.invoke("loop", "Listening")
             current.startListening(speechIntent)
             handler.postDelayed(listenTimeout, 20000)
             result.success(null)
@@ -564,7 +583,18 @@ class VoiceConversationService : Service() {
                     return@post
                 }
                 speaker.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String) {}
+                    override fun onStart(utteranceId: String) {
+                        handler.post {
+                            if (speech?.id == utteranceId) {
+                                OverlayService.onAnimation?.invoke("loop", "Idle")
+                                pendingExpression?.let { OverlayService.onAnimation?.invoke("expression", it) }
+                                pendingMotion?.let { OverlayService.onAnimation?.invoke("motion", it) }
+                                pendingExpression = null
+                                pendingMotion = null
+                                OverlayService.onAnimation?.invoke("speaking", "true")
+                            }
+                        }
+                    }
                     override fun onDone(utteranceId: String) {
                         handler.post { if (speech?.id == utteranceId) finishSpeech() }
                     }
@@ -608,6 +638,9 @@ class VoiceConversationService : Service() {
         handler.removeCallbacks(speakTimeout)
         val current = speech ?: return
         speech = null
+        pendingExpression = null
+        pendingMotion = null
+        OverlayService.onAnimation?.invoke("speaking", "false")
         if (error == null) current.result.success(null)
         else current.result.error("VOICE_TTS", error, null)
     }
@@ -635,6 +668,11 @@ class VoiceConversationService : Service() {
     }
 
     private fun stopConversation() {
+        pendingExpression = null
+        pendingMotion = null
+        OverlayService.onAnimation?.invoke("speaking", "false")
+        OverlayService.onAnimation?.invoke("expression", "stop")
+        OverlayService.onAnimation?.invoke("loop", "Idle")
         conversationGeneration++
         handler.removeCallbacks(listenTimeout)
         handler.removeCallbacks(speakTimeout)

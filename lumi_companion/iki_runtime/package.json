@@ -1,0 +1,16 @@
+{
+  "name": "lumi-iki-runtime",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/player.js --bundle --minify --legal-comments=linked --outfile=../android/app/src/main/assets/iki/player.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@ikijs/engine": "0.18.1",
+    "@ikijs/format": "0.21.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

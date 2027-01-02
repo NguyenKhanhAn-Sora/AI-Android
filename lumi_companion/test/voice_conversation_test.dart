@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lumi_companion/services/alarm_service.dart';
 import 'package:lumi_companion/services/reminder_service.dart';
 import 'package:lumi_companion/services/voice_conversation.dart';
+import 'package:lumi_companion/models/animated_reply.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -198,6 +199,7 @@ void main() {
       if (call.method == 'speak') await spoken.future;
       return null;
     });
+
     final voice = VoiceConversation(
       initialize: () async {},
       reply: (text) async => 'Chào cậu',
@@ -212,6 +214,38 @@ void main() {
     spoken.complete();
     await turn;
     expect(calls, ['listen', 'speak', 'listen']);
+  });
+
+  test('gửi biểu cảm riêng, chỉ đọc và lưu nội dung câu trả lời', () async {
+    final calls = <MethodCall>[];
+    final saved = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return null;
+    });
+    const reply = AnimatedReply(
+      text: 'Sao cậu buồn thế?',
+      expression: 'nervous',
+      motion: 'Tilt',
+    );
+    final voice = VoiceConversation(
+      initialize: () async {},
+      reply: (_) async => reply.text,
+      animationForReply: () => reply,
+      save: (_, response) async => saved.add(response),
+      channel: channel,
+    );
+    await voice.handleCall(const MethodCall('start'));
+    await voice.handleCall(const MethodCall('recognized', 'Hôm nay mình buồn'));
+    expect(calls.map((call) => call.method), [
+      'listen',
+      'animation',
+      'speak',
+      'listen',
+    ]);
+    expect(calls[1].arguments, {'expression': 'nervous', 'motion': 'Tilt'});
+    expect(calls[2].arguments, reply.text);
+    expect(saved, [reply.text]);
   });
 
   test('dừng trong lúc trả lời không tự bật lại micro', () async {

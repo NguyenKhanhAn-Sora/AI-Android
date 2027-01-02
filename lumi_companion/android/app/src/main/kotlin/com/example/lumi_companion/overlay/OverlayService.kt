@@ -28,7 +28,9 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.example.lumi_companion.MainActivity
 import com.example.lumi_companion.R
@@ -57,6 +59,7 @@ class OverlayService : Service() {
         var onVoicePromptVisibilityChanged: ((Boolean) -> Unit)? = null
         var onPrepareVoice: (((Boolean) -> Unit) -> Unit)? = null
         var onVoiceEvent: ((String, String?) -> Unit)? = null
+        var onAnimation: ((String, String) -> Unit)? = null
     }
 
     private lateinit var windowManager: WindowManager
@@ -67,6 +70,8 @@ class OverlayService : Service() {
     private var chatRoot: FrameLayout? = null
     private var chatLayout: WindowManager.LayoutParams? = null
     private var chatChannel: MethodChannel? = null
+    private var ikiView: IkiCharacterView? = null
+    private var animationPanel: View? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -188,6 +193,32 @@ class OverlayService : Service() {
                 FrameLayout.LayoutParams.MATCH_PARENT,
             ),
         )
+        val animation = IkiCharacterView(
+            this,
+            onReady = {
+                ikiView?.visibility = View.VISIBLE
+                image.visibility = View.INVISIBLE
+            },
+            onFailure = {
+                ikiView?.let {
+                    root.removeView(it)
+                    it.release()
+                }
+                ikiView = null
+                onAnimation = null
+                image.visibility = View.VISIBLE
+                Toast.makeText(this, "Không thể hiển thị hoạt ảnh Lumi; đang dùng ảnh tĩnh.", Toast.LENGTH_LONG).show()
+            },
+        ).apply { visibility = View.INVISIBLE }
+        ikiView = animation
+        onAnimation = { kind, value -> animation.command(kind, value) }
+        root.addView(
+            animation,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
         fun menuOption(label: String, action: () -> Unit): TextView =
             TextView(this).apply {
                 text = label
@@ -200,6 +231,7 @@ class OverlayService : Service() {
                 }
             }
         menu.addView(menuOption("Chat", ::showChat), LinearLayout.LayoutParams(-1, dp(44)))
+        menu.addView(menuOption("Hoạt ảnh", ::showAnimationPanel), LinearLayout.LayoutParams(-1, dp(44)))
         menu.addView(menuOption("Đối thoại", {
             try {
                 startActivity(Intent(this, VoiceStartActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -251,7 +283,8 @@ class OverlayService : Service() {
                 WindowManager.LayoutParams.TYPE_PHONE
             },
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -265,7 +298,7 @@ class OverlayService : Service() {
         var downX = 0f
         var downY = 0f
         var dragging = false
-        image.setOnTouchListener { view, event ->
+        val touchListener = View.OnTouchListener { view, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     startX = params.x
@@ -285,6 +318,7 @@ class OverlayService : Service() {
                         clampPosition(params)
                         windowManager.updateViewLayout(root, params)
                     }
+
                     true
                 }
                 MotionEvent.ACTION_UP -> {
@@ -299,12 +333,94 @@ class OverlayService : Service() {
                 else -> false
             }
         }
+        animation.setOnClickListener {
+            menu.visibility = if (menu.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        }
+        animation.setOnTouchListener(touchListener)
+        image.setOnTouchListener(touchListener)
         windowManager.addView(root, params)
         overlayView = root
         onVoicePromptVisibilityChanged = { visible ->
             root.visibility = if (visible) View.VISIBLE else View.INVISIBLE
         }
         layout = params
+    }
+
+    private fun showAnimationPanel() {
+        if (animationPanel != null) return
+        if (ikiView == null) {
+            Toast.makeText(this, "Hoạt ảnh Lumi chưa sẵn sàng.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(18).toFloat()
+                setColor(0xF527193B.toInt())
+            }
+        }
+        fun button(label: String, action: () -> Unit): TextView = TextView(this).apply {
+            text = label
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setOnClickListener { action() }
+        }
+        container.addView(button("Đóng  ×") { hideAnimationPanel() })
+        fun section(title: String, kind: String, items: List<Pair<String, String>>) {
+            container.addView(TextView(this).apply {
+                text = title
+                textSize = 17f
+                setTextColor(0xFFDAB6FF.toInt())
+                setPadding(dp(8), dp(12), 0, dp(4))
+            })
+            items.forEach { (label, value) ->
+                container.addView(button(label) { onAnimation?.invoke(kind, value) })
+            }
+        }
+        section("Biểu cảm", "expression", listOf(
+            "Mỉm cười" to "smile", "Cười" to "laugh", "Nháy mắt" to "wink",
+            "Giận" to "angry", "Buồn" to "sad", "Ngạc nhiên" to "surprised",
+            "Ngại ngùng" to "shy", "Lo lắng" to "nervous", "Nhẹ nhõm" to "relieved",
+            "Tinh nghịch" to "smug", "Không ấn tượng" to "unimpressed", "Dừng biểu cảm" to "stop",
+        ))
+        section("Hành động", "motion", listOf(
+            "Gật đầu" to "Nod", "Lắc đầu" to "Shake", "Nghiêng đầu" to "Tilt",
+            "Giật mình" to "Flinch", "Nhún nhảy" to "Bounce", "Ủ rũ" to "Droop",
+            "Nháy mắt" to "Wink", "Cười khúc khích" to "Giggle", "Cúi chào" to "Bow",
+            "Quay mặt đi" to "TurnAway", "Vẫy tay phải" to "WaveR", "Vẫy tay trái" to "WaveL",
+        ))
+        section("Trạng thái", "loop", listOf(
+            "Bình thường" to "Idle", "Lắng nghe" to "Listening",
+            "Suy nghĩ" to "Thinking", "Đung đưa" to "Swaying",
+        ))
+        val scroll = ScrollView(this).apply { addView(container) }
+        val bounds = screenBounds()
+        val params = WindowManager.LayoutParams(
+            minOf(dp(250), bounds.width()), minOf(dp(480), bounds.height()),
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = bounds.left
+            y = bounds.top + dp(8)
+            clampPosition(this)
+        }
+        try {
+            windowManager.addView(scroll, params)
+            animationPanel = scroll
+        } catch (error: RuntimeException) {
+            Log.e(TAG, "Không thể mở bảng hoạt ảnh", error)
+            Toast.makeText(this, "Không thể mở bảng hoạt ảnh.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun hideAnimationPanel() {
+        animationPanel?.let { windowManager.removeView(it) }
+        animationPanel = null
     }
 
     private fun chatWindowLayout(): WindowManager.LayoutParams {
@@ -499,6 +615,7 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         stopService(Intent(this, VoiceConversationService::class.java))
+        hideAnimationPanel()
         chatEngine?.let { SpeechInput.cancel(it) }
         hideChat()
         chatChannel?.setMethodCallHandler(null)
@@ -507,6 +624,9 @@ class OverlayService : Service() {
         chatEngine = null
         overlayView?.let { windowManager.removeView(it) }
         overlayView = null
+        ikiView?.release()
+        ikiView = null
+        onAnimation = null
         onVoicePromptVisibilityChanged = null
         onPrepareVoice = null
         onVoiceEvent = null
