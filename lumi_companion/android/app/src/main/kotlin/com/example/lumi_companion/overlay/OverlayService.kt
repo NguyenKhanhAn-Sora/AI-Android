@@ -121,7 +121,7 @@ class OverlayService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.mipmap.ic_notification)
             .setContentTitle("Lumi đang hiển thị")
             .setContentText("Chạm để mở ứng dụng hoặc chọn Ẩn Lumi.")
             .setContentIntent(open)

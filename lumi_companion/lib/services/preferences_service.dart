@@ -33,12 +33,8 @@ class PreferencesService {
   }
 
   static Future<bool> isSetupComplete() async {
-    try {
-      final profile = await getUserProfile();
-      return profile != null && profile.isSetupComplete;
-    } catch (e) {
-      return false;
-    }
+    final profile = await getUserProfile();
+    return profile != null && profile.isSetupComplete;
   }
 
   static Future<void> updateUserProfile({

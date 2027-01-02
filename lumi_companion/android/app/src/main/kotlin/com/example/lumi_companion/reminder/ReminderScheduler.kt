@@ -403,13 +403,13 @@ internal object ReminderScheduler {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val public = NotificationCompat.Builder(context, channel)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.mipmap.ic_notification)
             .setContentTitle("Lumi nhắc việc")
             .setContentText("Mở Lumi để xem nội dung.")
             .build()
         val text = if (error == null) reminder.content else "${reminder.content}\n$error"
         val builder = NotificationCompat.Builder(context, channel)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.mipmap.ic_notification)
             .setContentTitle("Lumi nhắc cậu")
             .setContentText(text)
             .setOnlyAlertOnce(onlyAlertOnce)
