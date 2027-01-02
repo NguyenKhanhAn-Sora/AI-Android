@@ -378,12 +378,14 @@ class VoiceConversationService : Service() {
         val args = arguments as? Map<*, *>
         val content = args?.get("content") as? String
         val triggerAt = (args?.get("triggerAt") as? Number)?.toLong()
-        if (content == null || triggerAt == null) {
+        val rawDays = args?.get("days")
+        if (content == null || triggerAt == null ||
+            (rawDays != null && (rawDays !is List<*> || rawDays.any { it !is Int }))) {
             result.error("REMINDER_INVALID", "Nội dung hoặc thời gian lời nhắc không hợp lệ.", null)
             return
         }
         try {
-            ReminderScheduler.create(this, content, triggerAt)
+            ReminderScheduler.create(this, content, triggerAt, (rawDays as? List<*>)?.filterIsInstance<Int>() ?: emptyList())
             result.success(null)
         } catch (error: ReminderPermissionException) {
             result.error("REMINDER_PERMISSION", error.message, null)

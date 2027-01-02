@@ -56,7 +56,7 @@ class MainActivity : FlutterActivity() {
                 }
                 "getReminderStatus", "setReminderQuiet", "openReminderExactSettings",
                 "openReminderNotificationSettings", "listReminders",
-                "deleteReminder" -> handleReminderCall(call, result)
+                "deleteReminder", "editReminder" -> handleReminderCall(call, result)
                 else -> result.notImplemented()
             }
         }
@@ -87,6 +87,18 @@ class MainActivity : FlutterActivity() {
                         return
                     }
                     ReminderScheduler.delete(this, id)
+                    result.success(null)
+                }
+                "editReminder" -> {
+                    val args = call.arguments as? Map<*, *>
+                    val id = args?.get("id") as? Int
+                    val triggerAt = (args?.get("triggerAt") as? Number)?.toLong()
+                    val days = args?.get("days") as? List<*>
+                    if (id == null || triggerAt == null || days == null || days.any { it !is Int }) {
+                        result.error("REMINDER_INVALID", "Thời gian nhắc không hợp lệ.", null)
+                        return
+                    }
+                    ReminderScheduler.edit(this, id, triggerAt, days.filterIsInstance<Int>())
                     result.success(null)
                 }
                 "openReminderExactSettings" -> {

@@ -21,6 +21,44 @@ void main() {
       time: DateTime(2027, 1, 3, 15),
     );
 
+    test('xác nhận nêu ngày lặp và chuyển lịch sang Android', () async {
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return null;
+      });
+      final reminder = ReminderDraft(
+        content: 'uống nước',
+        time: DateTime(2027, 1, 4, 8),
+        days: [1, 3],
+      );
+      final voice = VoiceConversation(
+        initialize: () async {},
+        reply: (_) async => fail('Không gửi dưới dạng chat thường'),
+        save: (_, _) async {},
+        channel: channel,
+        now: () => now,
+        interpretReminder: (_, _) async =>
+            ReminderIntent(ReminderIntentKind.set, reminder: reminder),
+      );
+      await voice.handleCall(const MethodCall('start'));
+      await voice.handleCall(
+        const MethodCall('recognized', 'nhắc uống nước thứ hai và thứ tư'),
+      );
+      expect(calls.where((call) => call.method == 'scheduleReminder'), isEmpty);
+      expect(
+        calls.where((call) => call.method == 'speak').last.arguments,
+        contains('thứ 2, thứ 4'),
+      );
+      await voice.handleCall(const MethodCall('recognized', 'đồng ý'));
+      expect(
+        calls
+            .singleWhere((call) => call.method == 'scheduleReminder')
+            .arguments,
+        reminder.toPlatformArguments(),
+      );
+    });
+
     test('hỏi rõ và chỉ lên lịch sau khi xác nhận', () async {
       final calls = <MethodCall>[];
       final requests = <String>[];

@@ -10,6 +10,7 @@ void main() {
         'kind': 'set',
         'content': '  uống   nước  ',
         'dateTime': '2027-01-03T15:00',
+        'days': [],
       }),
     ).reminder!;
     expect(reminder.content, 'uống nước');
@@ -33,7 +34,53 @@ void main() {
       {'kind': 'unknown'},
     ]) {
       expect(
-        () => ReminderIntent.fromJson(jsonEncode(value)),
+        () => ReminderIntent.fromJson(jsonEncode({'days': [], ...value})),
+        throwsFormatException,
+      );
+    }
+  });
+
+  test('tính lần tiếp theo theo ngày lặp và không bỏ qua tuần mới', () {
+    final reminder = ReminderIntent.fromJson(
+      jsonEncode({
+        'kind': 'set',
+        'content': 'uống nước',
+        'dateTime': '2027-01-03T08:00',
+        'days': [3, 1],
+      }),
+      now: DateTime(2027, 1, 4, 8),
+    ).reminder!;
+    expect(reminder.days, [1, 3]);
+    expect(reminder.time, DateTime(2027, 1, 6, 8));
+    expect(reminder.description, contains('thứ 2, thứ 4'));
+    expect(reminder.toPlatformArguments()['days'], [1, 3]);
+    expect(
+      nextReminderTime([1], 8, 0, DateTime(2027, 1, 4, 8)),
+      DateTime(2027, 1, 11, 8),
+    );
+    expect(
+      nextReminderTime([1], 8, 0, DateTime(2027, 1, 4, 7, 59, 30)),
+      DateTime(2027, 1, 4, 8),
+    );
+  });
+
+  test('từ chối lịch lặp thiếu, trùng hoặc không hợp lệ', () {
+    for (final days in [
+      null,
+      [1, 1],
+      [0],
+      [8],
+      ['1'],
+    ]) {
+      expect(
+        () => ReminderIntent.fromJson(
+          jsonEncode({
+            'kind': 'set',
+            'content': 'uống nước',
+            'dateTime': '2027-01-03T08:00',
+            'days': days,
+          }),
+        ),
         throwsFormatException,
       );
     }

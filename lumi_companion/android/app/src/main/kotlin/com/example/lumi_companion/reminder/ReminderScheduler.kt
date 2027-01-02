@@ -14,6 +14,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.example.lumi_companion.MainActivity
 import com.example.lumi_companion.R
+import java.time.Instant
+import java.time.ZoneId
 
 internal class ReminderPermissionException(message: String) : IllegalStateException(message)
 
@@ -106,15 +108,47 @@ internal object ReminderScheduler {
                     "content" to reminder.content,
                     "triggerAt" to reminder.triggerAt,
                     "state" to reminder.state,
+                    "days" to parseDays(reminder.days),
+                    "parentId" to (reminder.parentId ?: 0),
                 )
             }
         }
 
     fun delete(context: Context, id: Int) {
         require(id > 0) { "Mã lời nhắc không hợp lệ." }
-        withStore(context) { it.delete(id) }
-        alarms(context).cancel(broadcast(context, id, ACTION_DUE))
-        NotificationManagerCompat.from(context).cancel(NOTIFICATION_TAG, id)
+        val ids = withStore(context) { store ->
+            val ids = store.all().filter { it.id == id || it.parentId == id }.map { it.id }
+            store.transaction { ids.forEach { store.delete(it) } }
+            ids
+        }
+        ids.forEach {
+            alarms(context).cancel(broadcast(context, it, ACTION_DUE))
+            NotificationManagerCompat.from(context).cancel(NOTIFICATION_TAG, it)
+        }
+    }
+
+    private fun parseDays(days: String): List<Int> =
+        if (days.isEmpty()) emptyList() else days.split(",").map { it.toInt() }
+
+    private fun validateDays(days: List<Int>) {
+        require(days.all { it in 1..7 } && days.distinct().size == days.size) {
+            "Ngày lặp không hợp lệ."
+        }
+    }
+
+    private fun nextOccurrence(days: List<Int>, hour: Int, minute: Int, after: Long): Long {
+        val zone = ZoneId.systemDefault()
+        val today = Instant.ofEpochMilli(after).atZone(zone).toLocalDate()
+        for (offset in 0L..14L) {
+            val date = today.plusDays(offset)
+            if (date.dayOfWeek.value !in days) continue
+            val local = date.atTime(hour, minute)
+            val offsets = zone.rules.getValidOffsets(local)
+            if (offsets.isEmpty()) continue
+            val candidate = local.atOffset(offsets.first()).toInstant().toEpochMilli()
+            if (candidate > after) return candidate
+        }
+        throw IllegalStateException("Không tìm được thời gian nhắc tiếp theo.")
     }
 
     private fun requirePermissions(context: Context) {
@@ -142,19 +176,26 @@ internal object ReminderScheduler {
         }
     }
 
-    fun create(context: Context, content: String, triggerAt: Long) {
+    fun create(context: Context, content: String, triggerAt: Long, days: List<Int> = emptyList()) {
         require(content.isNotBlank() && content.length <= 120 && !content.contains('\n')) {
             "Nội dung lời nhắc không hợp lệ."
         }
         require(triggerAt > System.currentTimeMillis() + 60000) {
             "Giờ nhắc đã quá gần hoặc đã qua."
         }
+        validateDays(days)
+        if (days.isNotEmpty()) {
+            val local = Instant.ofEpochMilli(triggerAt).atZone(ZoneId.systemDefault())
+            require(local.dayOfWeek.value in days && local.second == 0 && local.nano == 0) {
+                "Thời gian không khớp lịch lặp."
+            }
+        }
         requirePermissions(context)
         withStore(context) { store ->
             var id: Int? = null
             try {
                 store.transaction {
-                    id = store.insert(content, triggerAt)
+                    id = store.insert(content, triggerAt, days)
                     scheduleAlarm(context, id!!, triggerAt)
                 }
             } catch (error: RuntimeException) {
@@ -166,6 +207,27 @@ internal object ReminderScheduler {
     }
 
     fun deliver(context: Context, id: Int) {
+        val recurring = withStore(context) { it.find(id) }
+        if (recurring != null && recurring.days.isNotEmpty() &&
+            recurring.state == "scheduled" && recurring.triggerAt <= System.currentTimeMillis()) {
+            if (!canSchedule(context)) {
+                recordError(context, "Cần cấp lại quyền nhắc đúng giờ.")
+                return
+            }
+            val days = parseDays(recurring.days)
+            val next = nextOccurrence(days, checkNotNull(recurring.hour), checkNotNull(recurring.minute), System.currentTimeMillis())
+            val child = withStore(context) { store ->
+                store.transaction {
+                    store.update(id, "scheduled", next)
+                    val occurrence = store.insert(recurring.content, recurring.triggerAt, parentId = id)
+                    store.update(occurrence, "due")
+                    scheduleAlarm(context, id, next)
+                    occurrence
+                }
+            }
+            deliver(context, child)
+            return
+        }
         val reminder = withStore(context) { store ->
             val current = store.find(id) ?: return@withStore null
             if (current.state != "scheduled" && current.state != "due") return@withStore null
@@ -174,6 +236,7 @@ internal object ReminderScheduler {
                 else recordError(context, "Cần cấp lại quyền nhắc đúng giờ.")
                 return@withStore null
             }
+
             store.update(id, "due")
             current
         } ?: return
@@ -183,6 +246,36 @@ internal object ReminderScheduler {
         }
         showNotification(context, reminder)
         withStore(context) { it.update(id, "delivered") }
+    }
+
+    fun edit(context: Context, id: Int, triggerAt: Long, days: List<Int>) {
+        require(id > 0 && triggerAt > System.currentTimeMillis() + 60000) {
+            "Giờ nhắc đã quá gần hoặc không hợp lệ."
+        }
+        validateDays(days)
+        requirePermissions(context)
+        val local = Instant.ofEpochMilli(triggerAt).atZone(ZoneId.systemDefault())
+        require(days.isEmpty() || (local.dayOfWeek.value in days && local.second == 0 && local.nano == 0)) {
+            "Thời gian không khớp lịch lặp."
+        }
+        withStore(context) { store ->
+            val old = checkNotNull(store.find(id)) { "Không tìm thấy lời nhắc." }
+            require(old.parentId == null) { "Không thể sửa riêng một lượt nhắc lặp." }
+            var newId: Int? = null
+            try {
+                store.transaction {
+                    newId = store.insert(old.content, triggerAt, days)
+                    store.reparentChildren(id, newId!!)
+                    store.delete(id)
+                    scheduleAlarm(context, newId!!, triggerAt)
+                }
+            } catch (error: RuntimeException) {
+                newId?.let { alarms(context).cancel(broadcast(context, it, ACTION_DUE)) }
+                throw error
+            }
+        }
+        alarms(context).cancel(broadcast(context, id, ACTION_DUE))
+        NotificationManagerCompat.from(context).cancel(NOTIFICATION_TAG, id)
     }
 
     fun done(context: Context, id: Int) {
@@ -223,7 +316,19 @@ internal object ReminderScheduler {
         }
     }
 
-    fun restore(context: Context) {
+    fun restore(context: Context, recalculate: Boolean = false) {
+        if (recalculate && canSchedule(context)) {
+            withStore(context) { store ->
+                store.all().filter { it.days.isNotEmpty() && it.state == "scheduled" }.forEach { reminder ->
+                    val next = nextOccurrence(parseDays(reminder.days), checkNotNull(reminder.hour),
+                        checkNotNull(reminder.minute), System.currentTimeMillis())
+                    store.transaction {
+                        store.update(reminder.id, "scheduled", next)
+                        scheduleAlarm(context, reminder.id, next)
+                    }
+                }
+            }
+        }
         val pending = withStore(context) { it.pending() }
         for (reminder in pending) {
             if (reminder.triggerAt <= System.currentTimeMillis() || reminder.state == "due") {

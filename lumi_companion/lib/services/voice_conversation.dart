@@ -331,13 +331,14 @@ class VoiceConversation {
       case ReminderIntentKind.clarify:
         _reminderClarification = request;
         return (
-          response: 'Cậu nói rõ việc cần nhắc, ngày và giờ nhé.',
+          response:
+              'Cậu nói rõ việc cần nhắc, giờ và ngày hoặc các thứ lặp nhé.',
           reminder: null,
         );
       case ReminderIntentKind.unsupported:
         _reminderClarification = null;
         return (
-          response: 'Mình hiện chỉ hỗ trợ tạo lời nhắc một lần.',
+          response: 'Mình chỉ hỗ trợ lời nhắc một lần hoặc lặp hằng tuần theo các thứ.',
           reminder: null,
         );
       case ReminderIntentKind.set:
