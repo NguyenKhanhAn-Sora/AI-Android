@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:lumi_companion/widgets/reminder_list_screen.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 class ReminderSettings extends StatefulWidget {
@@ -124,6 +125,13 @@ class _ReminderSettingsState extends State<ReminderSettings>
     }
   }
 
+  Future<void> _openReminders() async {
+    await Navigator.of(
+      context,
+    ).push(MaterialPageRoute<void>(builder: (_) => const ReminderListScreen()));
+    if (mounted) await _refresh();
+  }
+
   @override
   Widget build(BuildContext context) {
     final status = _status;
@@ -165,6 +173,11 @@ class _ReminderSettingsState extends State<ReminderSettings>
                   : 'Thiết lập quyền nhắc việc',
             ),
           ),
+        TextButton.icon(
+          onPressed: _openReminders,
+          icon: const Icon(Icons.list_alt),
+          label: const Text('Xem lời nhắc'),
+        ),
       ],
     );
   }

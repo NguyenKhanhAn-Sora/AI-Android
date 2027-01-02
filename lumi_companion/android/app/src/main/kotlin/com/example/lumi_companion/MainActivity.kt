@@ -55,7 +55,8 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
                 "getReminderStatus", "setReminderQuiet", "openReminderExactSettings",
-                "openReminderNotificationSettings" -> handleReminderCall(call, result)
+                "openReminderNotificationSettings", "listReminders",
+                "deleteReminder" -> handleReminderCall(call, result)
                 else -> result.notImplemented()
             }
         }
@@ -76,6 +77,16 @@ class MainActivity : FlutterActivity() {
                     }
                     ReminderScheduler.setQuiet(this, quiet)
                     ReminderScheduler.restore(this)
+                    result.success(null)
+                }
+                "listReminders" -> result.success(ReminderScheduler.list(this))
+                "deleteReminder" -> {
+                    val id = call.arguments as? Int
+                    if (id == null || id <= 0) {
+                        result.error("REMINDER_INVALID", "Mã lời nhắc không hợp lệ.", null)
+                        return
+                    }
+                    ReminderScheduler.delete(this, id)
                     result.success(null)
                 }
                 "openReminderExactSettings" -> {
@@ -103,6 +114,9 @@ class MainActivity : FlutterActivity() {
         } catch (error: IllegalStateException) {
             Log.e("LumiReminder", "Không thể cập nhật lời nhắc.", error)
             result.error("REMINDER_FAILED", "Không thể cập nhật nhắc việc.", null)
+        } catch (error: IllegalArgumentException) {
+            Log.e("LumiReminder", "Yêu cầu nhắc việc không hợp lệ.", error)
+            result.error("REMINDER_INVALID", "Yêu cầu nhắc việc không hợp lệ.", null)
         }
     }
 

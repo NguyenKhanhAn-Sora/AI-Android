@@ -15,6 +15,37 @@ void main() {
     messenger.setMockMethodCallHandler(permissions, null);
   });
 
+  testWidgets('mở danh sách và cập nhật trạng thái sau khi quay lại', (
+    tester,
+  ) async {
+    var statusCalls = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'getReminderStatus') {
+        statusCalls++;
+        return {
+          'quiet': false,
+          'exact': true,
+          'notifications': true,
+          'pending': 0,
+          'due': 0,
+          'error': '',
+        };
+      }
+      if (call.method == 'listReminders') return [];
+      return null;
+    });
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: ReminderSettings())),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Xem lời nhắc'));
+    await tester.pumpAndSettle();
+    expect(find.text('Chưa có lời nhắc nào.'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(statusCalls, 2);
+  });
+
   testWidgets('bật yên lặng và làm mới trạng thái khi trở lại', (tester) async {
     var quiet = false;
     messenger.setMockMethodCallHandler(channel, (call) async {

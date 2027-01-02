@@ -62,13 +62,17 @@ internal class ReminderStore(context: Context) :
             )
         }
 
-    fun pending(): List<Reminder> =
+    fun pending(): List<Reminder> = list("state IN (?, ?)", arrayOf("scheduled", "due"))
+
+    fun all(): List<Reminder> = list(null, null)
+
+    private fun list(selection: String?, args: Array<String>?): List<Reminder> =
         readableDatabase.query(
             "reminders",
             arrayOf("id", "content", "trigger_at", "state"),
-            "state IN (?, ?)",
-            arrayOf("scheduled", "due"),
-            null, null, "trigger_at ASC",
+            selection,
+            args,
+            null, null, "trigger_at ASC, id ASC",
         ).use { cursor ->
             buildList {
                 while (cursor.moveToNext()) {

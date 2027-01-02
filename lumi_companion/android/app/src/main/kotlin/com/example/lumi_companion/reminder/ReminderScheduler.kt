@@ -98,6 +98,25 @@ internal object ReminderScheduler {
         )
     }
 
+    fun list(context: Context): List<Map<String, Any>> =
+        withStore(context) { store ->
+            store.all().map { reminder ->
+                mapOf(
+                    "id" to reminder.id,
+                    "content" to reminder.content,
+                    "triggerAt" to reminder.triggerAt,
+                    "state" to reminder.state,
+                )
+            }
+        }
+
+    fun delete(context: Context, id: Int) {
+        require(id > 0) { "Mã lời nhắc không hợp lệ." }
+        withStore(context) { it.delete(id) }
+        alarms(context).cancel(broadcast(context, id, ACTION_DUE))
+        NotificationManagerCompat.from(context).cancel(NOTIFICATION_TAG, id)
+    }
+
     private fun requirePermissions(context: Context) {
         if (!notificationsAllowed(context)) {
             throw ReminderPermissionException("Cần bật thông báo nhắc việc trong ứng dụng Lumi.")
