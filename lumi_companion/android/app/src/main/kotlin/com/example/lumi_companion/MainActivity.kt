@@ -15,6 +15,8 @@ import androidx.core.app.NotificationManagerCompat
 import com.example.lumi_companion.overlay.OverlayService
 import com.example.lumi_companion.overlay.VoiceConversationService
 import com.example.lumi_companion.reminder.ReminderScheduler
+import com.example.lumi_companion.reminder.ReminderPermissionException
+import com.example.lumi_companion.reminder.ReminderNotificationUpdateException
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -56,7 +58,7 @@ class MainActivity : FlutterActivity() {
                 }
                 "getReminderStatus", "setReminderQuiet", "openReminderExactSettings",
                 "openReminderNotificationSettings", "listReminders",
-                "deleteReminder", "editReminder" -> handleReminderCall(call, result)
+                "deleteReminder", "editReminder", "createReminder" -> handleReminderCall(call, result)
                 else -> result.notImplemented()
             }
         }
@@ -80,6 +82,18 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 }
                 "listReminders" -> result.success(ReminderScheduler.list(this))
+                "createReminder" -> {
+                    val args = call.arguments as? Map<*, *>
+                    val content = args?.get("content") as? String
+                    val triggerAt = (args?.get("triggerAt") as? Number)?.toLong()
+                    val days = args?.get("days") as? List<*>
+                    if (content == null || triggerAt == null || days == null || days.any { it !is Int }) {
+                        result.error("REMINDER_INVALID", "Nội dung hoặc thời gian lời nhắc không hợp lệ.", null)
+                        return
+                    }
+                    ReminderScheduler.create(this, content, triggerAt, days.filterIsInstance<Int>())
+                    result.success(null)
+                }
                 "deleteReminder" -> {
                     val id = call.arguments as? Int
                     if (id == null || id <= 0) {
@@ -92,13 +106,23 @@ class MainActivity : FlutterActivity() {
                 "editReminder" -> {
                     val args = call.arguments as? Map<*, *>
                     val id = args?.get("id") as? Int
-                    val triggerAt = (args?.get("triggerAt") as? Number)?.toLong()
-                    val days = args?.get("days") as? List<*>
-                    if (id == null || triggerAt == null || days == null || days.any { it !is Int }) {
-                        result.error("REMINDER_INVALID", "Thời gian nhắc không hợp lệ.", null)
+                    val content = args?.get("content") as? String
+                    val scheduleChanged = args?.get("scheduleChanged") as? Boolean
+                    if (id == null || content == null || scheduleChanged == null) {
+                        result.error("REMINDER_INVALID", "Nội dung lời nhắc không hợp lệ.", null)
                         return
                     }
-                    ReminderScheduler.edit(this, id, triggerAt, days.filterIsInstance<Int>())
+                    if (scheduleChanged) {
+                        val triggerAt = (args["triggerAt"] as? Number)?.toLong()
+                        val days = args["days"] as? List<*>
+                        if (triggerAt == null || days == null || days.any { it !is Int }) {
+                            result.error("REMINDER_INVALID", "Thời gian nhắc không hợp lệ.", null)
+                            return
+                        }
+                        ReminderScheduler.edit(this, id, content, triggerAt, days.filterIsInstance<Int>())
+                    } else {
+                        ReminderScheduler.editContent(this, id, content)
+                    }
                     result.success(null)
                 }
                 "openReminderExactSettings" -> {
@@ -121,8 +145,13 @@ class MainActivity : FlutterActivity() {
             Log.e("LumiReminder", "Không thể mở cài đặt hoặc khôi phục lời nhắc.", error)
             result.error("REMINDER_PERMISSION", "Không thể truy cập quyền nhắc việc.", null)
         } catch (error: SQLiteException) {
-            Log.e("LumiReminder", "Không thể đọc lời nhắc.", error)
-            result.error("REMINDER_STORAGE", "Không thể đọc lời nhắc trên điện thoại.", null)
+            Log.e("LumiReminder", "Không thể truy cập dữ liệu lời nhắc.", error)
+            result.error("REMINDER_STORAGE", "Không thể truy cập dữ liệu lời nhắc trên điện thoại.", null)
+        } catch (error: ReminderPermissionException) {
+            result.error("REMINDER_PERMISSION", error.message, null)
+        } catch (error: ReminderNotificationUpdateException) {
+            Log.e("LumiReminder", "Đã lưu nội dung nhưng không cập nhật được thông báo.", error)
+            result.error("REMINDER_NOTIFICATION_UPDATE", error.message, null)
         } catch (error: IllegalStateException) {
             Log.e("LumiReminder", "Không thể cập nhật lời nhắc.", error)
             result.error("REMINDER_FAILED", "Không thể cập nhật nhắc việc.", null)

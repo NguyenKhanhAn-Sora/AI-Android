@@ -1,6 +1,7 @@
 package com.example.lumi_companion.reminder
 
 import android.app.AlarmManager
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -18,6 +19,8 @@ import java.time.Instant
 import java.time.ZoneId
 
 internal class ReminderPermissionException(message: String) : IllegalStateException(message)
+internal class ReminderNotificationUpdateException(cause: RuntimeException) :
+    IllegalStateException("Đã lưu nội dung, nhưng không cập nhật được thông báo đang hiển thị.", cause)
 
 internal object ReminderScheduler {
     private const val TAG = "LumiReminder"
@@ -176,10 +179,14 @@ internal object ReminderScheduler {
         }
     }
 
-    fun create(context: Context, content: String, triggerAt: Long, days: List<Int> = emptyList()) {
+    private fun validateContent(content: String) {
         require(content.isNotBlank() && content.length <= 120 && !content.contains('\n')) {
             "Nội dung lời nhắc không hợp lệ."
         }
+    }
+
+    fun create(context: Context, content: String, triggerAt: Long, days: List<Int> = emptyList()) {
+        validateContent(content)
         require(triggerAt > System.currentTimeMillis() + 60000) {
             "Giờ nhắc đã quá gần hoặc đã qua."
         }
@@ -248,10 +255,51 @@ internal object ReminderScheduler {
         withStore(context) { it.update(id, "delivered") }
     }
 
-    fun edit(context: Context, id: Int, triggerAt: Long, days: List<Int>) {
+    fun editContent(context: Context, id: Int, content: String) {
+        require(id > 0) { "Mã lời nhắc không hợp lệ." }
+        validateContent(content)
+        val reminder = withStore(context) { store ->
+            val current = checkNotNull(store.find(id)) { "Không tìm thấy lời nhắc." }
+            require(current.parentId == null) { "Không thể sửa riêng một lượt nhắc lặp." }
+            store.updateContent(id, content)
+            current
+        }
+        try {
+            if (reminder.state == "delivered" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                val active = manager.activeNotifications.firstOrNull {
+                    it.tag == NOTIFICATION_TAG && it.id == id
+                }
+                if (active != null && NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+                    val channel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        active.notification.channelId
+                    } else {
+                        channelId(context)
+                    }
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                        manager.getNotificationChannel(channel)?.importance != NotificationManager.IMPORTANCE_NONE) {
+                        val oldText = active.notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+                        val prefix = "${reminder.content}\n"
+                        val error = oldText?.takeIf { it.startsWith(prefix) }?.substring(prefix.length)
+                        showNotification(
+                            context, reminder.copy(content = content),
+                            error = error, onlyAlertOnce = true, channel = channel,
+                        )
+                    }
+                }
+            }
+        } catch (error: SecurityException) {
+            throw ReminderNotificationUpdateException(error)
+        } catch (error: IllegalStateException) {
+            throw ReminderNotificationUpdateException(error)
+        }
+    }
+
+    fun edit(context: Context, id: Int, content: String, triggerAt: Long, days: List<Int>) {
         require(id > 0 && triggerAt > System.currentTimeMillis() + 60000) {
             "Giờ nhắc đã quá gần hoặc không hợp lệ."
         }
+        validateContent(content)
         validateDays(days)
         requirePermissions(context)
         val local = Instant.ofEpochMilli(triggerAt).atZone(ZoneId.systemDefault())
@@ -264,7 +312,7 @@ internal object ReminderScheduler {
             var newId: Int? = null
             try {
                 store.transaction {
-                    newId = store.insert(old.content, triggerAt, days)
+                    newId = store.insert(content, triggerAt, days)
                     store.reparentChildren(id, newId!!)
                     store.delete(id)
                     scheduleAlarm(context, newId!!, triggerAt)
@@ -344,23 +392,27 @@ internal object ReminderScheduler {
         }
     }
 
-    private fun showNotification(context: Context, reminder: Reminder, error: String? = null) {
+    private fun showNotification(
+        context: Context, reminder: Reminder, error: String? = null, onlyAlertOnce: Boolean = false,
+        channel: String = channelId(context),
+    ) {
         ensureChannels(context)
-        val quiet = isQuiet(context)
+        val quiet = channel == QUIET_CHANNEL
         val open = PendingIntent.getActivity(
             context, reminder.id, Intent(context, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val public = NotificationCompat.Builder(context, channelId(context))
+        val public = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("Lumi nhắc việc")
             .setContentText("Mở Lumi để xem nội dung.")
             .build()
         val text = if (error == null) reminder.content else "${reminder.content}\n$error"
-        val builder = NotificationCompat.Builder(context, channelId(context))
+        val builder = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("Lumi nhắc cậu")
             .setContentText(text)
+            .setOnlyAlertOnce(onlyAlertOnce)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(open)
             .setDeleteIntent(broadcast(context, reminder.id, ACTION_DISMISS))

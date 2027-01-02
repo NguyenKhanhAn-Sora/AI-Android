@@ -82,6 +82,8 @@ class _ReminderListScreenState extends State<ReminderListScreen>
   List<_Reminder>? _reminders;
   String? _error;
   bool _busy = false;
+  bool _dialogOpen = false;
+  bool _refreshAfterDialog = false;
 
   @override
   void initState() {
@@ -92,7 +94,13 @@ class _ReminderListScreenState extends State<ReminderListScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && !_busy) _refresh();
+    if (state == AppLifecycleState.resumed) {
+      if (_dialogOpen) {
+        _refreshAfterDialog = true;
+      } else if (!_busy) {
+        _refresh();
+      }
+    }
   }
 
   @override
@@ -171,27 +179,52 @@ class _ReminderListScreenState extends State<ReminderListScreen>
     }
   }
 
-  Future<void> _edit(_Reminder reminder) async {
-    var date = reminder.time.isBefore(DateTime.now())
-        ? DateTime.now()
-        : reminder.time;
-    var time = TimeOfDay.fromDateTime(reminder.time);
-    final days = reminder.days.toSet();
+  Future<void> _openReminderEditor(_Reminder? reminder) async {
+    final now = DateTime.now();
+    final initialTime =
+        reminder?.time ??
+        DateTime(now.year, now.month, now.day, now.hour, now.minute + 10);
+    var date = initialTime;
+    var time = TimeOfDay.fromDateTime(initialTime);
+    final days = reminder?.days.toSet() ?? <int>{};
+    var content = reminder?.content ?? '';
+    var saving = false;
+    var partiallySaved = false;
     var frequency = days.isEmpty
         ? _ReminderFrequency.once
         : days.length == 7
         ? _ReminderFrequency.daily
         : _ReminderFrequency.weekly;
     String? validation;
+    _dialogOpen = true;
     final data = await showDialog<Map<String, Object>>(
       context: context,
+      barrierDismissible: false,
       builder: (context) => StatefulBuilder(
         builder: (context, update) => AlertDialog(
-          title: const Text('Chỉnh sửa lời nhắc'),
+          title: Text(reminder == null ? 'Tạo lời nhắc' : 'Chỉnh sửa lời nhắc'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                TextFormField(
+                  initialValue: content,
+                  autofocus: reminder == null,
+                  enabled: !saving,
+                  maxLength: 120,
+                  maxLines: 1,
+                  decoration: const InputDecoration(
+                    labelText: 'Nội dung lời nhắc',
+                  ),
+                  onChanged: saving
+                      ? null
+                      : (value) {
+                          content = value;
+                          if (validation != null) {
+                            update(() => validation = null);
+                          }
+                        },
+                ),
                 DropdownButtonFormField<_ReminderFrequency>(
                   initialValue: frequency,
                   decoration: const InputDecoration(labelText: 'Tần suất'),
@@ -209,42 +242,53 @@ class _ReminderListScreenState extends State<ReminderListScreen>
                       child: Text('Chọn các thứ trong tuần'),
                     ),
                   ],
-                  onChanged: (value) {
-                    if (value != null) {
-                      update(() {
-                        frequency = value;
-                        validation = null;
-                      });
-                    }
-                  },
+                  onChanged: saving
+                      ? null
+                      : (value) {
+                          if (value != null) {
+                            update(() {
+                              frequency = value;
+                              validation = null;
+                            });
+                          }
+                        },
                 ),
                 if (frequency == _ReminderFrequency.once)
                   TextButton(
-                    onPressed: () async {
-                      final chosen = await showDatePicker(
-                        context: context,
-                        initialDate: date,
-                        firstDate: DateTime(
-                          DateTime.now().year,
-                          DateTime.now().month,
-                          DateTime.now().day,
-                        ),
-                        lastDate: date.year > DateTime.now().year + 10
-                            ? DateTime(date.year, 12, 31)
-                            : DateTime(DateTime.now().year + 10, 12, 31),
-                      );
-                      if (chosen != null) update(() => date = chosen);
-                    },
+                    onPressed: saving
+                        ? null
+                        : () async {
+                            final chosen = await showDatePicker(
+                              context: context,
+                              initialDate:
+                                  DateUtils.dateOnly(
+                                    date,
+                                  ).isBefore(DateUtils.dateOnly(DateTime.now()))
+                                  ? DateTime.now()
+                                  : date,
+                              firstDate: DateTime(
+                                DateTime.now().year,
+                                DateTime.now().month,
+                                DateTime.now().day,
+                              ),
+                              lastDate: date.year > DateTime.now().year + 10
+                                  ? DateTime(date.year, 12, 31)
+                                  : DateTime(DateTime.now().year + 10, 12, 31),
+                            );
+                            if (chosen != null) update(() => date = chosen);
+                          },
                     child: Text('Ngày ${date.day}/${date.month}/${date.year}'),
                   ),
                 TextButton(
-                  onPressed: () async {
-                    final chosen = await showTimePicker(
-                      context: context,
-                      initialTime: time,
-                    );
-                    if (chosen != null) update(() => time = chosen);
-                  },
+                  onPressed: saving
+                      ? null
+                      : () async {
+                          final chosen = await showTimePicker(
+                            context: context,
+                            initialTime: time,
+                          );
+                          if (chosen != null) update(() => time = chosen);
+                        },
                   child: Text(
                     'Giờ ${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}',
                   ),
@@ -258,87 +302,176 @@ class _ReminderListScreenState extends State<ReminderListScreen>
                         label: Text(day == 7 ? 'CN' : 'T${day + 1}'),
                         showCheckmark: false,
                         selected: days.contains(day),
-                        onSelected: (selected) => update(() {
-                          if (selected) {
-                            days.add(day);
-                          } else {
-                            days.remove(day);
-                          }
-                          validation = null;
-                        }),
+                        onSelected: saving
+                            ? null
+                            : (selected) => update(() {
+                                if (selected) {
+                                  days.add(day);
+                                } else {
+                                  days.remove(day);
+                                }
+                                validation = null;
+                              }),
                       );
                     }),
                   ),
-                if (reminder.days.isNotEmpty)
+                if (reminder != null && reminder.days.isNotEmpty)
                   const Text(
-                    'Thay đổi áp dụng cho lịch tiếp theo; lượt đã nhắc hoặc đang hoãn vẫn được giữ.',
+                    'Thay đổi áp dụng cho lịch tiếp theo; các lượt đã nhắc hoặc đang hoãn giữ nội dung cũ.',
                   ),
                 if (validation != null) Text(validation!),
               ],
             ),
           ),
           actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Hủy'),
+            PopScope(
+              canPop: !saving,
+              child: TextButton(
+                onPressed: saving ? null : () => Navigator.pop(context),
+                child: Text(partiallySaved ? 'Đóng' : 'Hủy'),
+              ),
             ),
             TextButton(
-              onPressed: () {
-                if (frequency == _ReminderFrequency.weekly && days.isEmpty) {
-                  update(() => validation = 'Chọn ít nhất một ngày lặp.');
-                  return;
-                }
-                final sorted = switch (frequency) {
-                  _ReminderFrequency.once => <int>[],
-                  _ReminderFrequency.daily => [1, 2, 3, 4, 5, 6, 7],
-                  _ReminderFrequency.weekly => days.toList()..sort(),
-                };
-                final now = DateTime.now();
-                final target = sorted.isEmpty
-                    ? DateTime(
-                        date.year,
-                        date.month,
-                        date.day,
-                        time.hour,
-                        time.minute,
-                      )
-                    : nextReminderTime(sorted, time.hour, time.minute, now);
-                if (!target.isAfter(now.add(const Duration(minutes: 1)))) {
-                  update(
-                    () => validation =
-                        'Giờ nhắc phải cách hiện tại hơn một phút.',
-                  );
-                  return;
-                }
-                Navigator.pop(context, {
-                  'id': reminder.id,
-                  'triggerAt': target.millisecondsSinceEpoch,
-                  'days': sorted,
-                });
-              },
-              child: const Text('Lưu'),
+              onPressed: saving
+                  ? null
+                  : () async {
+                      final cleanContent = content.trim().replaceAll(
+                        RegExp(r'\s+'),
+                        ' ',
+                      );
+                      if (cleanContent.isEmpty || cleanContent.length > 120) {
+                        update(
+                          () => validation =
+                              'Nhập nội dung lời nhắc, tối đa 120 ký tự.',
+                        );
+                        return;
+                      }
+                      if (frequency == _ReminderFrequency.weekly &&
+                          days.isEmpty) {
+                        update(() => validation = 'Chọn ít nhất một ngày lặp.');
+                        return;
+                      }
+                      final sorted = switch (frequency) {
+                        _ReminderFrequency.once => <int>[],
+                        _ReminderFrequency.daily => [1, 2, 3, 4, 5, 6, 7],
+                        _ReminderFrequency.weekly => days.toList()..sort(),
+                      };
+                      final originalDays = reminder?.days.toSet() ?? <int>{};
+                      final scheduleChanged =
+                          reminder == null ||
+                          sorted.length != originalDays.length ||
+                          !sorted.every(originalDays.contains) ||
+                          time.hour != initialTime.hour ||
+                          time.minute != initialTime.minute ||
+                          (sorted.isEmpty &&
+                              !DateUtils.isSameDay(date, initialTime));
+                      if (reminder != null &&
+                          !scheduleChanged &&
+                          cleanContent == reminder.content) {
+                        Navigator.pop(context);
+                        return;
+                      }
+                      final now = DateTime.now();
+                      DateTime? target;
+                      if (scheduleChanged) {
+                        try {
+                          target = sorted.isEmpty
+                              ? DateTime(
+                                  date.year,
+                                  date.month,
+                                  date.day,
+                                  time.hour,
+                                  time.minute,
+                                )
+                              : nextReminderTime(
+                                  sorted,
+                                  time.hour,
+                                  time.minute,
+                                  now,
+                                );
+                        } on FormatException catch (error) {
+                          update(() => validation = error.message);
+                          return;
+                        }
+                        if (sorted.isEmpty &&
+                            (target.day != date.day ||
+                                target.month != date.month ||
+                                target.year != date.year ||
+                                target.hour != time.hour ||
+                                target.minute != time.minute)) {
+                          update(
+                            () =>
+                                validation = 'Thời gian đã chọn không tồn tại.',
+                          );
+                          return;
+                        }
+                        if (!target.isAfter(
+                          now.add(const Duration(minutes: 1)),
+                        )) {
+                          update(
+                            () => validation =
+                                'Giờ nhắc phải cách hiện tại hơn một phút.',
+                          );
+                          return;
+                        }
+                      }
+                      final args = <String, Object>{
+                        'content': cleanContent,
+                        if (reminder != null) 'id': reminder.id,
+                        if (reminder != null)
+                          'scheduleChanged': scheduleChanged,
+                        if (target != null)
+                          'triggerAt': target.millisecondsSinceEpoch,
+                        if (scheduleChanged) 'days': sorted,
+                      };
+                      update(() {
+                        saving = true;
+                        validation = null;
+                      });
+                      try {
+                        await _channel.invokeMethod<void>(
+                          reminder == null ? 'createReminder' : 'editReminder',
+                          args,
+                        );
+                        if (context.mounted) {
+                          Navigator.pop(context, {'saved': true});
+                        }
+                      } on PlatformException catch (error) {
+                        if (context.mounted) {
+                          update(() {
+                            if (error.code == 'REMINDER_NOTIFICATION_UPDATE') {
+                              partiallySaved = true;
+                              _refreshAfterDialog = true;
+                            }
+                            validation = error.message ?? error.code;
+                          });
+                        }
+                      } on MissingPluginException {
+                        if (context.mounted) {
+                          update(
+                            () => validation =
+                                'Không tìm thấy chức năng nhắc việc.',
+                          );
+                        }
+                      } finally {
+                        if (context.mounted) update(() => saving = false);
+                      }
+                    },
+              child: Text(saving ? 'Đang lưu...' : 'Lưu'),
             ),
           ],
         ),
       ),
     );
-    if (!mounted || data == null || _busy) return;
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      await _channel.invokeMethod<void>('editReminder', data);
-      await _load();
-    } on PlatformException catch (error) {
-      if (mounted) setState(() => _error = error.message ?? error.code);
-    } on MissingPluginException {
-      if (mounted) setState(() => _error = 'Không thể sửa lời nhắc.');
-    } on FormatException catch (error) {
-      if (mounted) setState(() => _error = error.message);
-    } finally {
-      if (mounted) setState(() => _busy = false);
+    _dialogOpen = false;
+    final refreshAfterDialog = _refreshAfterDialog;
+    _refreshAfterDialog = false;
+    if (!mounted || _busy) return;
+    if (data == null) {
+      if (refreshAfterDialog) await _refresh();
+      return;
     }
+    await _refresh();
   }
 
   @override
@@ -354,6 +487,11 @@ class _ReminderListScreenState extends State<ReminderListScreen>
             icon: const Icon(Icons.refresh),
           ),
         ],
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _busy ? null : () => _openReminderEditor(null),
+        icon: const Icon(Icons.add),
+        label: const Text('Tạo lời nhắc'),
       ),
       body: Column(
         children: [
@@ -378,6 +516,7 @@ class _ReminderListScreenState extends State<ReminderListScreen>
                 : reminders.isEmpty
                 ? const Center(child: Text('Chưa có lời nhắc nào.'))
                 : ListView.builder(
+                    padding: const EdgeInsets.only(bottom: 88),
                     itemCount: reminders.length,
                     itemBuilder: (context, index) {
                       final reminder = reminders[index];
@@ -391,7 +530,9 @@ class _ReminderListScreenState extends State<ReminderListScreen>
                               IconButton(
                                 tooltip: 'Chỉnh sửa lời nhắc',
                                 icon: const Icon(Icons.edit_outlined),
-                                onPressed: _busy ? null : () => _edit(reminder),
+                                onPressed: _busy
+                                    ? null
+                                    : () => _openReminderEditor(reminder),
                               ),
                             IconButton(
                               tooltip: 'Xóa lời nhắc',

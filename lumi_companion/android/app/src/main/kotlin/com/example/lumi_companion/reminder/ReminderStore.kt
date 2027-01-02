@@ -116,6 +116,13 @@ internal class ReminderStore(context: Context) :
         }
     }
 
+    fun updateContent(id: Int, content: String) {
+        val values = ContentValues().apply { put("content", content) }
+        check(writableDatabase.update("reminders", values, "id = ?", arrayOf(id.toString())) == 1) {
+            "Không tìm thấy lời nhắc."
+        }
+    }
+
     fun delete(id: Int) {
         writableDatabase.delete("reminders", "id = ?", arrayOf(id.toString()))
     }
